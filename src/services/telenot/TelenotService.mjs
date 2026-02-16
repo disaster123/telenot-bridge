@@ -2,6 +2,7 @@ import config from '../../config/config.mjs'
 import StateManager from './StateManager.mjs'
 import CommandHandler from './CommandHandler.mjs'
 import SocketManager from '../socket/SocketManager.mjs'
+import SerialManager from '../serial/SerialManager.mjs'
 import SocketHandler from '../socket/SocketHandler.mjs'
 import VirtualStateHandler from './VirtualStateHandler.mjs'
 
@@ -23,7 +24,18 @@ class Telenot {
         // Initialize managers and handlers in correct order
         this.virtualStateHandler = new VirtualStateHandler(logger)
         this.stateManager = new StateManager(logger, mqttHandler)
-        this.socketManager = new SocketManager(logger, config)
+
+        const serialDevicePath = config.Connection?.serialConfig?.path
+        this.socketManager = serialDevicePath
+            ? new SerialManager(logger, config)
+            : new SocketManager(logger, config)
+
+        this.logger.info(
+            serialDevicePath
+                ? `Using serial transport on ${serialDevicePath}`
+                : 'Using telnet transport',
+        )
+
         this.socketHandler = new SocketHandler(
             logger,
             this,

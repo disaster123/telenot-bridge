@@ -1,6 +1,6 @@
 {
     "name": "telenot-bridge",
-    "version": "0.1.5",
+    "version": "0.2.0",
     "description": "A Node.js-based bridge for integrating the Telenot alarm system with Home Assistant and HomeKit.",
     "type": "module",
     "main": "src/index.mjs",
@@ -24,9 +24,11 @@
     "license": "ISC",
     "dependencies": {
         "@babel/core": "^7.27.4",
+        "@serialport/parser-inter-byte-timeout": "^13.0.0",
         "dotenv": "^16.6.1",
         "eslint-plugin-security": "^3.0.1",
         "mqtt": "^5.13.1",
+        "serialport": "^13.0.0",
         "winston": "^3.18.3",
         "winston-daily-rotate-file": "^5.0.0"
     },

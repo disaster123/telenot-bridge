@@ -21,6 +21,10 @@ const config = {
             host: process.env.TELNETHOST || 'localhost',
             port: parseInt(process.env.TELNETPORT, 10) || 1234,
         },
+        serialConfig: {
+            path: process.env.SERIAL_TTY_PATH || '',
+            baudRate: parseInt(process.env.SERIAL_BAUDRATE, 10) || 9600,
+        },
     },
     Discover: process.env.DISCOVER === 'true',
     homeassistant_autodiscovery: process.env.HOMEASSISTANT_AUTODISCOVERY === 'true',
