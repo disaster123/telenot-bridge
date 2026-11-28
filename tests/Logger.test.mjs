@@ -90,6 +90,13 @@ describe('Logger Initialization', () => {
         expect(logger.error).toBeInstanceOf(Function)
     })
 
+    it('honors the configured log level in production', async () => {
+        process.env.NODE_ENV = 'production'
+        logger = await initLogger({ LogLevel: 'warn' })
+        expect(logger.level).toBe('warn')
+        expect(logger.isLevelEnabled('warn')).toBe(true)
+    })
+
     it('should set log level based on NODE_ENV', async () => {
         jest.resetModules()
         process.env.NODE_ENV = 'development'

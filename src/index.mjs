@@ -41,7 +41,7 @@ async function setupHomeAssistant(mqtt) {
  * @throws {Error} if initialization of any component fails.
  */
 async function startApp() {
-    logger = await initLogger()
+    logger = await initLogger({ LogLevel: config.LogLevel })
 
     let mqtt
     let telenot

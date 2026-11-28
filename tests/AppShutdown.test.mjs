@@ -6,7 +6,8 @@ const mqtt = {
     setTelenotInstance: jest.fn(),
 }
 const telenot = { init: jest.fn().mockResolvedValue(), close: jest.fn().mockResolvedValue() }
-jest.unstable_mockModule('../src/utils/Logger.mjs', () => ({ default: async () => logger }))
+const initLogger = jest.fn().mockResolvedValue(logger)
+jest.unstable_mockModule('../src/utils/Logger.mjs', () => ({ default: initLogger }))
 jest.unstable_mockModule('../src/services/mqtt/MqttHandler.mjs', () => ({
     default: jest.fn(() => mqtt),
 }))
@@ -17,9 +18,14 @@ jest.unstable_mockModule('../src/services/telenot/TelenotService.mjs', () => ({
 it('F11 signal shutdown closes panel before MQTT and handles repeated signals', async () => {
     const on = jest.spyOn(process, 'on').mockImplementation(() => process)
     const exit = jest.spyOn(process, 'exit').mockImplementation(() => {})
+    const previousLevel = process.env.LOGLEVEL
+    const previousEnv = process.env.NODE_ENV
+    process.env.LOGLEVEL = 'warn'
+    process.env.NODE_ENV = 'production'
     try {
         await import('../src/index.mjs')
         for (let i = 0; i < 10; i++) await Promise.resolve()
+        expect(initLogger).toHaveBeenCalledWith({ LogLevel: 'warn' })
         const stop = on.mock.calls.find(([signal]) => signal === 'SIGTERM')[1]
         let releasePanel
         telenot.close.mockImplementationOnce(
@@ -40,6 +46,10 @@ it('F11 signal shutdown closes panel before MQTT and handles repeated signals', 
         )
         expect(exit).toHaveBeenCalledWith(0)
     } finally {
+        if (previousLevel === undefined) delete process.env.LOGLEVEL
+        else process.env.LOGLEVEL = previousLevel
+        if (previousEnv === undefined) delete process.env.NODE_ENV
+        else process.env.NODE_ENV = previousEnv
         on.mockRestore()
         exit.mockRestore()
     }
