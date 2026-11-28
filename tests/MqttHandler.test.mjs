@@ -102,3 +102,46 @@ describe('F04 MQTT lifecycle', () => {
         expect(logger.warn).toHaveBeenCalled()
     })
 })
+
+describe('F05 retained publication recovery', () => {
+    it('retries unchanged failed state on reconnect and replaces it with the latest state', async () => {
+        await start()
+        client.publish.mockImplementation((topic, message, options, callback) =>
+            callback?.(new Error('lost')),
+        )
+        await expect(handler.publish('sensor', 'ON', { retain: true })).rejects.toThrow('lost')
+        await expect(handler.publish('sensor', 'OFF', { retain: true })).rejects.toThrow('lost')
+        client.publish.mockImplementation((topic, message, options, callback) => callback?.())
+        client.publish.mockClear()
+        client.emit('connect')
+        await handler.flushPublication('sensor')
+        expect(
+            client.publish.mock.calls
+                .filter(([topic]) => topic === 'sensor')
+                .map(([, value]) => value),
+        ).toEqual(['OFF'])
+        await handler.publish('sensor', 'OFF', { retain: true })
+        expect(client.publish.mock.calls.filter(([topic]) => topic === 'sensor')).toHaveLength(1)
+    })
+    it('orders callbacks and coalesces pending values without stale writes after the latest', async () => {
+        await start()
+        const callbacks = []
+        client.publish.mockImplementation((topic, message, options, callback) =>
+            callbacks.push(callback),
+        )
+        const first = handler.publish('sensor', 'ON', { retain: true })
+        const second = handler.publish('sensor', 'OFF', { retain: true })
+        handler.publish('sensor', 'ON', { retain: true })
+        expect(callbacks).toHaveLength(1)
+        callbacks.shift()()
+        await Promise.resolve()
+        expect(callbacks).toHaveLength(1)
+        callbacks.shift()()
+        await Promise.all([first, second])
+        expect(
+            client.publish.mock.calls
+                .filter(([topic]) => topic === 'sensor')
+                .map(([, value]) => value),
+        ).toEqual(['ON', 'ON'])
+    })
+})

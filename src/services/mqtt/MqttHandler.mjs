@@ -18,6 +18,7 @@ class MqttHandler {
         this.mqttPublisher = null
         this.messageListeners = []
         this.subscriptions = new Set()
+        this.latestPublications = new Map()
         this.connectionPromise = null
     }
 
@@ -29,7 +30,9 @@ class MqttHandler {
     // mqtt.js owns reconnects for this one client. Startup rejects on the first
     // connection error; a running client keeps retrying after a broker outage.
     connect() {
-        if (this.connectionPromise) return this.connectionPromise
+        if (this.connectionPromise) {
+            return this.connectionPromise
+        }
         const { broker, port, clientId, username, password, publishTopic } =
             config.Connection.mqttConfig
         this.connectionPromise = new Promise((resolve, reject) => {
@@ -47,12 +50,20 @@ class MqttHandler {
             })
             this.mqttPublisher = new MqttPublisher(this.mqttClient, this.logger)
             this.mqttClient.on('message', (topic, message) => {
-                for (const listener of this.messageListeners) listener(topic, message.toString())
+                for (const listener of this.messageListeners) {
+                    listener(topic, message.toString())
+                }
             })
             this.mqttClient.on('connect', () => {
                 this._isConnected = true
                 connectedOnce = true
                 this.logger.info('Connected to MQTT broker')
+                for (const [topic, entry] of this.latestPublications) {
+                    entry.published = 0
+                    this.flushPublication(topic).catch((error) =>
+                        this.logger.error(`Retry failed: ${error}`),
+                    )
+                }
                 this.mqttClient.publish(`${publishTopic}/status`, 'online', {
                     retain: true,
                     qos: 1,
@@ -147,7 +158,38 @@ class MqttHandler {
      * @returns {Promise<void>}
      */
     publish(topic, message, options = {}) {
-        return this.mqttPublisher.publish(topic, message, options)
+        if (!options.retain) return this.mqttPublisher.publish(topic, message, options)
+        let entry = this.latestPublications.get(topic)
+        if (!entry) {
+            entry = { version: 0, published: 0, running: null }
+            this.latestPublications.set(topic, entry)
+        }
+        if (
+            entry.message !== message ||
+            JSON.stringify(entry.options) !== JSON.stringify(options)
+        ) {
+            entry.message = message
+            entry.options = { ...options }
+            entry.version++
+        }
+        return this.flushPublication(topic)
+    }
+
+    // Coalesce to the latest retained value, with one write per topic in flight.
+    // Only successful callbacks advance published; reconnect retries failures.
+    flushPublication(topic) {
+        const entry = this.latestPublications.get(topic)
+        if (entry.running) return entry.running
+        entry.running = (async () => {
+            while (entry.published !== entry.version) {
+                const version = entry.version
+                await this.mqttPublisher.publish(topic, entry.message, entry.options)
+                entry.published = version
+            }
+        })().finally(() => {
+            entry.running = null
+        })
+        return entry.running
     }
 
     /**

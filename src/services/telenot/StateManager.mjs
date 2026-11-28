@@ -14,6 +14,7 @@ class StateManager {
         this.mqttHandler = mqttHandler
         this.statesPrevious = new Map()
         this.lastPublishedStates = new Map()
+        this.latestObservedStates = new Map()
         this.initialStatePublished = false
         this.config = config
     }
@@ -49,27 +50,9 @@ class StateManager {
      * @param {Object} contentConfig - The configuration for the content area.
      */
     async handleStateChange(byteMap, contentName, contentConfig) {
-        const prevMap = this.statesPrevious.get(contentName) || new Map()
-
-        if (!this.statesPrevious.has(contentName)) {
-            this.statesPrevious.set(contentName, new Map(byteMap))
-            await this.publishPositionStates(byteMap, contentConfig.positions, contentName)
-            return
-        }
-
-        for (const [byteIndex, byteValue] of byteMap) {
-            if (prevMap.get(byteIndex) !== byteValue) {
-                await this.processStateChanges(
-                    byteValue,
-                    prevMap.get(byteIndex) || 0,
-                    byteIndex,
-                    contentConfig.positions,
-                    contentName,
-                )
-            }
-        }
-
         this.statesPrevious.set(contentName, new Map(byteMap))
+        // Revisit unchanged observations too: a previous publication may have failed.
+        await this.publishPositionStates(byteMap, contentConfig.positions, contentName)
     }
 
     /**
@@ -116,7 +99,9 @@ class StateManager {
      */
     async publishState(position, bitValue, byteIndex, bitIndex, contentName) {
         const state = StateManager.mapBinaryValue(bitValue, position.inverted)
-        if (this.lastPublishedStates.get(position.topic) === state) {
+        const previousObserved = this.latestObservedStates.get(position.topic)
+        this.latestObservedStates.set(position.topic, state)
+        if (previousObserved === state && this.lastPublishedStates.get(position.topic) === state) {
             return
         }
 
@@ -157,7 +142,9 @@ class StateManager {
                         `\x1b[36mPayload:\x1b[0m\n${formattedPayload}`,
                 )
 
-                this.lastPublishedStates.set(position.topic, state)
+                if (this.latestObservedStates.get(position.topic) === state) {
+                    this.lastPublishedStates.set(position.topic, state)
+                }
             } catch (error) {
                 this.logger.error(`\x1b[31mFailed to publish ${position.topic}:\x1b[0m ${error}`)
             }

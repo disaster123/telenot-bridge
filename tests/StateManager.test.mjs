@@ -387,3 +387,19 @@ describe('StateManager', () => {
         })
     })
 })
+
+describe('F05 unchanged observation retry', () => {
+    it('does not discard a failed state or mark stale callbacks as current', async () => {
+        const logger = { info: jest.fn(), error: jest.fn() }
+        const mqtt = {
+            publish: jest.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValue(),
+        }
+        const manager = new StateManager(logger, mqtt)
+        const content = { positions: [{ name: 'sensor', topic: 'sensor', hex: '00' }] }
+        await manager.handleStateChange(new Map([[0, 1]]), 'test', content)
+        expect(manager.lastPublishedStates.has('sensor')).toBe(false)
+        await manager.handleStateChange(new Map([[0, 1]]), 'test', content)
+        expect(manager.lastPublishedStates.get('sensor')).toBe('ON')
+        expect(mqtt.publish).toHaveBeenCalledTimes(2)
+    })
+})
