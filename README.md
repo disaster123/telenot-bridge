@@ -240,3 +240,16 @@ container's device mapping may still refer to a removed device after replugging;
 the bridge cannot repair the host/container mapping and the container may need to
 be recreated. No hardware or private installation configuration is needed for the
 test suite: Jest uses the public example configuration.
+
+## Native complex 400 discovery (opt-in)
+
+Set `NATIVE_DISCOVERY=true` to discover occupancy, panel names and current state
+without static sensor addresses. Existing legacy sensors, topics, Home Assistant
+configuration, controls and virtual night mode remain supported. `DISCOVER` and
+`HOMEASSISTANT_AUTODISCOVERY` retain their existing meanings.
+
+See [Native discovery](NATIVE-DISCOVERY.md) for the MQTT contract, migration,
+retained cleanup coverage requirements and hardware verification limits. New
+native-only installations can use
+[`native-config.mjs`](src/config-example/native-config.mjs); existing installations
+can keep their current configuration during migration.

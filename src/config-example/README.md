@@ -129,3 +129,14 @@ Organize your sensors by location for better maintainability.
 - Motion detector sensitivity can be adjusted by your installer
 - For time-critical automations (e.g., lighting), consider using KNX or Zigbee sensors in parallel
 - The Telenot system is designed for security, not real-time home automation
+
+## Native discovery without static addresses
+
+For a new native-only installation, copy `native-config.mjs` to
+`src/config/config.mjs` and export `NATIVE_DISCOVERY=true`. It uses the existing
+MQTT and serial/TCP environment variables and has no location imports or static
+sensor addresses. Existing installations can enable the flag while keeping their
+legacy `config.mjs` and locations. Keep those mappings during migration.
+
+Read [Native discovery](../../NATIVE-DISCOVERY.md) for protocol limits, the native
+MQTT contract, retained cleanup rules and hardware verification requirements.
