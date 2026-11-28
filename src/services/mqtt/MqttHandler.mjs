@@ -14,47 +14,27 @@ class MqttHandler {
         this.mqttClient = null
         this.logger = logger
         this._isConnected = false
-        this.reconnectTimer = null
-        this.mqttReconnectAttempts = 0
-        this.maxMqttReconnectAttempts = 10
         this.telenot = null
         this.mqttPublisher = null
         this.messageListeners = []
+        this.subscriptions = new Set()
         this.connectionPromise = null
-        this.reconnectInProgress = false
     }
 
-    /**
-     * Initializes the MQTT handler.
-     * @returns {Promise<void>}
-     */
     async initialize() {
         await this.connect()
-        this.mqttPublisher = new MqttPublisher(this.mqttClient, this.logger)
         await this.subscribeToCommandTopic()
-        this.setupReconnection()
     }
 
-    /**
-     * Connects to the MQTT broker.
-     * @returns {Promise<void>}
-     */
+    // mqtt.js owns reconnects for this one client. Startup rejects on the first
+    // connection error; a running client keeps retrying after a broker outage.
     connect() {
-        if (this._isConnected) {
-            this.logger.debug('Already connected to MQTT broker')
-            return Promise.resolve()
-        }
-
-        if (this.connectionPromise) {
-            return this.connectionPromise
-        }
-
+        if (this.connectionPromise) return this.connectionPromise
+        const { broker, port, clientId, username, password, publishTopic } =
+            config.Connection.mqttConfig
         this.connectionPromise = new Promise((resolve, reject) => {
-            const { broker, port, clientId, username, password, publishTopic } =
-                config.Connection.mqttConfig
-            const url = `${broker}:${port}`
-
-            this.mqttClient = mqtt.connect(url, {
+            let connectedOnce = false
+            this.mqttClient = mqtt.connect(`${broker}:${port}`, {
                 clientId,
                 username,
                 password,
@@ -62,108 +42,48 @@ class MqttHandler {
                 reconnectPeriod: 5000,
                 connectTimeout: 30000,
                 keepalive: 60,
-                qos: 1,
-                will: {
-                    topic: `${publishTopic}/status`,
-                    payload: 'offline',
-                    qos: 1,
-                    retain: true,
-                },
+                resubscribe: false,
+                will: { topic: `${publishTopic}/status`, payload: 'offline', qos: 1, retain: true },
             })
-
+            this.mqttPublisher = new MqttPublisher(this.mqttClient, this.logger)
+            this.mqttClient.on('message', (topic, message) => {
+                for (const listener of this.messageListeners) listener(topic, message.toString())
+            })
             this.mqttClient.on('connect', () => {
                 this._isConnected = true
-                this.mqttReconnectAttempts = 0
-                this.reconnectInProgress = false
+                connectedOnce = true
                 this.logger.info('Connected to MQTT broker')
-                // Publish online status
                 this.mqttClient.publish(`${publishTopic}/status`, 'online', {
                     retain: true,
                     qos: 1,
                 })
+                for (const topic of this.subscriptions) {
+                    this.subscribe(topic).catch((error) =>
+                        this.logger.error(`Subscription failed: ${error}`),
+                    )
+                }
                 resolve()
             })
-
-            this.mqttClient.on('error', (err) => {
-                this.logger.error('Connection to MQTT broker failed', err)
-                this._isConnected = false
-                if (this.mqttReconnectAttempts >= this.maxMqttReconnectAttempts) {
-                    this.logger.error('Max MQTT reconnection attempts reached')
-                    reject(new Error('Max MQTT reconnection attempts reached'))
+            this.mqttClient.on('error', (error) => {
+                this.logger.error('Connection to MQTT broker failed', error)
+                if (!connectedOnce) {
+                    this.mqttClient.end(true)
+                    reject(error)
                 }
             })
-
-            this.mqttClient.on('close', () => {
-                this._isConnected = false
-                this.logger.info('MQTT connection closed')
-                this.connectionPromise = null
-                if (!this.reconnectInProgress) {
-                    this.handleReconnection()
-                }
-            })
-
-            this.mqttClient.on('offline', () => {
-                this._isConnected = false
-                this.logger.warn('MQTT client is offline')
-                this.connectionPromise = null
-                if (!this.reconnectInProgress) {
-                    this.handleReconnection()
-                }
-            })
-        })
-
-        return this.connectionPromise
-    }
-
-    /**
-     * Manages the reconnection process to the MQTT broker if the connection is lost.
-     * The function will attempt to reconnect until the connection is established or
-     * the maximum number of reconnection attempts is reached. It ensures that only
-     * one reconnection process is in progress at a time. Logs each reconnection
-     * attempt and handles errors during the process. If the maximum attempts are
-     * exceeded without success, an error is logged.
-     * @async
-     */
-    async handleReconnection() {
-        if (this.reconnectInProgress) {
-            return
-        }
-
-        this.reconnectInProgress = true
-        while (!this._isConnected && this.mqttReconnectAttempts < this.maxMqttReconnectAttempts) {
-            try {
-                this.mqttReconnectAttempts++
-                this.logger.info(
-                    `Attempting to reconnect to MQTT broker (${this.mqttReconnectAttempts}/${this.maxMqttReconnectAttempts})`,
-                )
-                await this.connect()
-                if (this._isConnected) {
-                    break
-                }
-            } catch (error) {
-                this.logger.error(`Reconnection attempt failed: ${error.message}`)
+            for (const event of ['close', 'offline']) {
+                this.mqttClient.on(event, () => {
+                    this._isConnected = false
+                    this.logger.info(`MQTT connection ${event}`)
+                    if (!connectedOnce) {
+                        this.mqttClient.end(true)
+                        reject(new Error('MQTT connection closed before startup completed'))
+                    }
+                })
             }
-            await new Promise((resolve) => setTimeout(resolve, 5000))
-        }
-
-        if (!this._isConnected && this.mqttReconnectAttempts >= this.maxMqttReconnectAttempts) {
-            this.logger.error('Max MQTT reconnection attempts reached')
-        }
-
-        this.reconnectInProgress = false
-    }
-
-    /**
-     * Sets up reconnection handlers.
-     * @private
-     */
-    setupReconnection() {
-        this.mqttClient.on('reconnect', () => {
-            this.mqttReconnectAttempts++
-            this.logger.info(
-                `Attempting to reconnect to MQTT broker (${this.mqttReconnectAttempts}/${this.maxMqttReconnectAttempts})`,
-            )
+            this.mqttClient.on('reconnect', () => this.logger.info('Reconnecting to MQTT broker'))
         })
+        return this.connectionPromise
     }
 
     /**
@@ -186,7 +106,10 @@ class MqttHandler {
         const commandTopic = config.Connection.mqttConfig.commandTopic
         try {
             await this.subscribe(commandTopic)
-            this.onMessage((topic, message) => this.handleCommand(topic, message))
+            if (!this.commandListener) {
+                this.commandListener = (topic, message) => this.handleCommand(topic, message)
+                this.onMessage(this.commandListener)
+            }
         } catch (err) {
             this.logger.error(`Failed to subscribe to command topic: ${err}`)
         }
@@ -198,6 +121,7 @@ class MqttHandler {
      * @returns {Promise<void>}
      */
     subscribe(topic) {
+        this.subscriptions.add(topic)
         return new Promise((resolve, reject) => {
             if (!this.isConnected()) {
                 reject(new Error('Not connected to MQTT broker'))
@@ -232,11 +156,6 @@ class MqttHandler {
      */
     onMessage(callback) {
         this.messageListeners.push(callback)
-        if (this.mqttClient) {
-            this.mqttClient.on('message', (topic, message) => {
-                this.messageListeners.forEach((listener) => listener(topic, message.toString()))
-            })
-        }
     }
 
     /**
@@ -244,9 +163,7 @@ class MqttHandler {
      */
     removeAllListeners() {
         this.messageListeners = []
-        if (this.mqttClient) {
-            this.mqttClient.removeAllListeners('message')
-        }
+        this.commandListener = null
     }
 
     /**
@@ -286,9 +203,6 @@ class MqttHandler {
      */
     async close() {
         this.logger.info('Closing MQTT connection')
-        if (this.reconnectTimer) {
-            clearTimeout(this.reconnectTimer)
-        }
         if (this.mqttClient && this.mqttClient.connected) {
             await new Promise((resolve) => this.mqttClient.end(false, resolve))
         }
