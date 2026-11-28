@@ -59,3 +59,14 @@ describe('retained native lifecycle', () => {
         store.close()
     })
 })
+
+it('AP10 invalidates prior-process retained states before partial discovery can leave stale values live', () => {
+    const {p, d, store, mqtt} = setup()
+    p.readPrior(prior())
+    const point = mqtt.queuePublish.mock.calls.find(([topic]) => topic.endsWith('/0007/state'))
+    expect(JSON.parse(point[1])).toMatchObject({address: 7, state: null, valid: false})
+    p.snapshot(d, store, true)
+    expect(p.inventory.cleanupAddresses).toEqual([7, 8])
+    expect(mqtt.publish).not.toHaveBeenCalled()
+    store.close()
+})

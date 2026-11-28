@@ -14,9 +14,10 @@ afterEach(async () => {
     else process.env.NATIVE_DISCOVERY = originalEnv
     jest.clearAllTimers()
 })
-function panel() {
+function panel(legacy = null) {
     config.NativeDiscovery = true
-    delete config.Telenot
+    if (legacy) config.Telenot = legacy
+    else delete config.Telenot
     const logger = Object.fromEntries(['info', 'error', 'warn', 'debug', 'verbose'].map(k => [k, jest.fn()]))
     const mqtt = {queuePublish: jest.fn(), publish: jest.fn().mockResolvedValue(), subscribe: jest.fn().mockResolvedValue(),
         onMessage: jest.fn(), removeAllListeners: jest.fn(), onConnected: jest.fn(() => () => {}),
@@ -88,8 +89,7 @@ describe('automatic opt-in native lifecycle', () => {
         const count = send.mock.calls.length
         expect(send).toHaveBeenCalledTimes(count)
     })
-    it('expires liveness and state while preserving configured legacy topics', async () => {
-        config.Telenot = originalTelenot
+    it('expires panel liveness and clears current state coverage', async () => {
         const {p} = panel()
         await p.init()
         await p.socketHandler.handleData(block(0, 1, [0xfe]))
@@ -104,4 +104,19 @@ describe('automatic opt-in native lifecycle', () => {
         const p = new Telenot(logger, {})
         expect(p.native).toBeNull()
     })
+})
+
+it('AP10 preserves static legacy topics and alarm mappings alongside native discovery', async () => {
+    const {p, mqtt} = panel({
+        alarmStateTopics: {armed_home: 'legacy/contact'},
+        MELDEGRUPPEN: {name: 'MELDEGRUPPEN', offset: 12,
+            positions: [{name: 'Legacy sensor', name_ha: 'Existing label', topic: 'legacy/contact', hex: '00', inverted: false}]},
+    })
+    await p.init()
+    expect(p.native.usesNativeAlarm).toBe(false)
+    await p.socketHandler.handleData(block(0, 1, [255]))
+    const call = mqtt.queuePublish.mock.calls.find(([topic]) => topic === 'legacy/contact')
+    expect(JSON.parse(call[1])).toMatchObject({name: 'Existing label', state: 'ON'})
+    expect(call[2]).toEqual({retain: true})
+    expect(p.stateManager.determineAlarmState()).toBe('armed_home')
 })

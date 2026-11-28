@@ -66,13 +66,21 @@ export default class TransmitCoordinator {
                 if (entry.control) {
                     this.blockedUntil = this.now() + 4000
                 }
-                await this.transport.sendData(entry.bytes)
+                this.active = entry
+                await Promise.race([
+                    this.transport.sendData(entry.bytes),
+                    new Promise((resolve, reject) => { entry.cancel = reject }),
+                ])
                 if (entry.generation !== this.generation) {
                     throw new Error('Transport generation changed')
                 }
                 entry.resolve()
             } catch (error) {
                 entry.reject(error)
+            } finally {
+                if (this.active === entry) {
+                    this.active = null
+                }
             }
         }
         this.writing = false
@@ -81,6 +89,7 @@ export default class TransmitCoordinator {
     reset() {
         this.generation++
         this.blockedUntil = 0
+        this.active?.cancel?.(new Error('Transport generation changed'))
         for (const entry of this.queue.splice(0)) {
             entry.reject(new Error('Transport generation changed'))
         }

@@ -1,6 +1,7 @@
 import config from '../../config/config.mjs'
 
 export const mqttShutdownError = new Error('MQTT handler closed')
+export const mqttSupersededError = new Error('MQTT publication superseded')
 
 /**
  * Handles MQTT message publishing.
@@ -65,7 +66,7 @@ class MqttPublisher {
                     return
                 }
                 if (err) {
-                    if (err !== mqttShutdownError) {
+                    if (err !== mqttShutdownError && err !== mqttSupersededError) {
                         this.logger.error(`Failed to publish to ${topic}: ${err.message}`)
                     }
                     reject(err)
@@ -74,6 +75,7 @@ class MqttPublisher {
                     resolve()
                 }
             }
+            complete.topic = topic
             this.pending.add(complete)
             try {
                 this.mqttClient.publish(topic, payload, options, complete)
@@ -83,9 +85,20 @@ class MqttPublisher {
         })
     }
 
-    cancelPending(error) {
+    cancelPending(error, prefix = '') {
         for (const complete of this.pending) {
+            if (!complete.topic.startsWith(prefix)) {
+                continue
+            }
             complete(error)
+            // mqtt.js retains unacknowledged QoS1 packets independently of our
+            // promises. Remove these too, so reconnect cannot resend invalid state.
+            // Callback identity selects only packets owned by this publisher.
+            for (const [id, outgoing] of Object.entries(this.mqttClient.outgoing ?? {})) {
+                if (outgoing.cb === complete) {
+                    this.mqttClient.removeOutgoingMessage?.(Number(id))
+                }
+            }
         }
     }
 

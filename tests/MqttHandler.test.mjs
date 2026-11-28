@@ -477,3 +477,42 @@ it('AP8 isolates stale completion/finally callbacks across reconnect and panel g
     expect(handler.latestPublications.get('native/point').published).toBe(1)
     await handler.close()
 })
+
+it('AP10 reconnects MQTT by replaying native snapshots without another GMS query', async () => {
+    const oldNative = config.NativeDiscovery
+    const oldTelenot = config.Telenot
+    config.NativeDiscovery = true
+    delete config.Telenot
+    const {default: Telenot} = await import('../src/services/telenot/TelenotService.mjs')
+    const {encodeFrame} = await import('../src/services/native/Protocol.mjs')
+    let panel
+    try {
+        await start()
+        panel = new Telenot(logger, handler)
+        handler.setTelenotInstance(panel)
+        panel.socketManager.createConnection = jest.fn()
+        panel.socketManager.getConnectionStatus = () => true
+        panel.socketManager.sendData = jest.fn().mockResolvedValue()
+        panel.socketManager.closeConnection = jest.fn().mockResolvedValue()
+        await panel.init()
+        await panel.socketHandler.handleData(encodeFrame([0x40, 2]))
+        await panel.socketHandler.handleData(encodeFrame([0x73, 2, 5, 0x24, 0, 0, 0, 0x71, 0xfe]))
+        await panel.socketHandler.handleData(encodeFrame([0x73, 2, 5, 0x24, 0, 0, 0, 1, 0xfe]))
+        await jest.advanceTimersByTimeAsync(1001)
+        const count = panel.socketManager.sendData.mock.calls.length
+        client.connected = false
+        client.emit('offline')
+        client.connected = true
+        client.emit('connect')
+        await handler.flushPublication(`${config.Connection.mqttConfig.publishTopic}/native/points/0000/state`)
+        expect(panel.socketManager.sendData).toHaveBeenCalledTimes(count)
+        const topic = `${config.Connection.mqttConfig.publishTopic}/native/points/0000/state`
+        expect(JSON.parse(client.publish.mock.calls.filter(([t]) => t === topic).at(-1)[1])).toMatchObject({valid: true, state: 'ON'})
+        expect(panel.native.discovery.attempts).toBe(1)
+    } finally {
+        await panel?.close()
+        await handler.close()
+        config.NativeDiscovery = oldNative
+        config.Telenot = oldTelenot
+    }
+})

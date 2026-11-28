@@ -74,7 +74,7 @@ export default class Discovery {
     }
 
     ingest(packet, now = 0) {
-        if (packet.kind !== 'data' || this.pending?.generation !== this.generation || now >= this.pending.deadline) {
+        if (packet.kind !== 'data' || this.pending?.generation !== this.generation || this.pending.aborted || now >= this.pending.deadline) {
             return
         }
         if (this.pending.kind === 'occupancy') {
@@ -120,13 +120,10 @@ export default class Discovery {
     preempt(now) {
         // A control owns all ambiguous ACK/error replies during the quiet window.
         // Keep occupancy already proven, but never pair text across a collision.
-        if (this.pending?.kind === 'occupancy') {
-            this.attempts = Math.max(0, this.attempts - 1)
-        } else if (this.pending?.kind === 'text') {
-            const a = this.pending.address
-            this.nameAttempts.set(a, Math.max(0, this.nameAttempts.get(a) - 1))
+        if (this.pending) {
+            this.pending.aborted = true
+            this.pending.deadline = now + 4000
         }
-        this.pending = null
         this.notBefore = now + 4000
     }
 }

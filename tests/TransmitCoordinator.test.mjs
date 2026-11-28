@@ -37,3 +37,21 @@ describe('native transmit owner', () => {
         expect(discovery.nextRequest).toHaveBeenCalledTimes(2)
     })
 })
+
+it('AP10 releases a hung old-transport write on reset and ignores its late completion', async () => {
+    let oldCallback
+    const transport = {getConnectionStatus: () => true,
+        sendData: jest.fn().mockImplementationOnce(() => new Promise(r => {oldCallback = r})).mockResolvedValue()}
+    const c = new Coordinator(transport)
+    const old = c.control(Buffer.from([1]))
+    const rejected = expect(old).rejects.toThrow('generation changed')
+    c.reset()
+    const current = c.respond(poll, {nextRequest: () => encodeQuery()})
+    await rejected
+    await current
+    expect(transport.sendData).toHaveBeenCalledTimes(2)
+    oldCallback()
+    await Promise.resolve()
+    expect(transport.sendData).toHaveBeenCalledTimes(2)
+    c.close()
+})

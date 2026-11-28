@@ -39,7 +39,7 @@ export default class NativePublisher {
         }
         this.setInventory({ schema: 1, panel: 'complex400', scope: this.base,
             generation: store.generation, valid: live, points }, complete && coverage.authoritative && live)
-        let stateSync = live
+        let stateSync = live && coverage.inputs > 0 && coverage.outputs > 0
         for (const point of points) {
             const value = point.kind === 'unsupported_overlap'
                 ? { state: null, rawBit: null, active: null, valid: false, generation: store.generation }
@@ -94,6 +94,17 @@ export default class NativePublisher {
             }
             for (const address of addresses) {
                 this.remembered.add(address)
+            }
+            // A process restart has no current cyclic coverage. Do not leave a
+            // previous process's valid retained state attached to a partial scan.
+            for (const point of prior.points) {
+                if (!this.known.has(point.address)) {
+                    this.emit(`points/${addressHex(point.address)}/state`, {
+                        address: point.address, addressHex: addressHex(point.address), name: null,
+                        nameStatus: 'unknown', kind: null, state: null, rawBit: null,
+                        active: null, valid: false, generation: this.inventory?.generation ?? 0,
+                    })
+                }
             }
             if (this.inventory) {
                 this.setInventory(this.inventory, this.authoritative)

@@ -48,3 +48,16 @@ describe('correlated text discovery', () => {
         expect(d.points.size).toBe(0)
     })
 })
+
+it('AP10 keeps read-only attempts bounded even when controls repeatedly interrupt', () => {
+    const d = scanning()
+    d.preempt(1)
+    d.ingest(reply(7), 10)
+    expect(d.points.get(7).nameStatus).toBe('pending')
+    d.nextRequest(4001)
+    d.nextRequest(4251)
+    d.preempt(4300)
+    d.nextRequest(8300)
+    expect(d.points.get(7).nameStatus).toBe('timeout')
+    expect(d.nameAttempts.get(7)).toBe(2)
+})

@@ -1,6 +1,6 @@
 import mqtt from 'mqtt'
 import config from '../../config/config.mjs'
-import MqttPublisher, { mqttShutdownError } from './MqttPublisher.mjs'
+import MqttPublisher, { mqttShutdownError, mqttSupersededError } from './MqttPublisher.mjs'
 
 /**
  * Handles MQTT connections, subscriptions, and message handling.
@@ -92,7 +92,7 @@ class MqttHandler {
                     entry.queued = false
                     this.flushPublication(topic).catch(
                         (error) =>
-                            error !== mqttShutdownError &&
+                            error !== mqttShutdownError && error !== mqttSupersededError &&
                             this.logger.error(`Retry failed: ${error}`),
                     )
                 }
@@ -165,7 +165,7 @@ class MqttHandler {
         }
         this.lastAvailability = state
         this.publish(topic, state, { retain: true, qos: 1 }).catch((error) => {
-            if (error !== mqttShutdownError && this.isConnected()) {
+            if (error !== mqttShutdownError && error !== mqttSupersededError && this.isConnected()) {
                 this.logger.error(`Availability publication failed: ${error}`)
             }
         })
@@ -227,7 +227,11 @@ class MqttHandler {
             })
         })
         subscriptions.set(topic, subscription)
-        subscription.catch(() => subscriptions.delete(topic))
+        subscription.catch(() => {
+            if (subscriptions.get(topic) === subscription) {
+                subscriptions.delete(topic)
+            }
+        })
         return subscription
     }
 
@@ -283,7 +287,7 @@ class MqttHandler {
         entry.queued = epoch + 1
         this.flushPublication(topic)
             .catch((error) => {
-                if (error !== mqttShutdownError && this.connectionEpoch === epoch && (this.latestPublications.get(topic) === entry || this.closing)) {
+                if (error !== mqttShutdownError && error !== mqttSupersededError && this.connectionEpoch === epoch && (this.latestPublications.get(topic) === entry || this.closing)) {
                     entry.onError(error)
                 }
             })
@@ -312,7 +316,7 @@ class MqttHandler {
                 const version = entry.version
                 await this.mqttPublisher.publish(topic, entry.message, entry.options)
                 if (!current()) {
-                    return
+                    throw mqttSupersededError
                 }
                 entry.published = version
                 if (entry.version === version) {
@@ -331,7 +335,7 @@ class MqttHandler {
                 entry.running = null
                 if (!failed && current() && entry.published !== entry.version) {
                     this.flushPublication(topic).catch(
-                        (error) => error !== mqttShutdownError && this.logger.error(`Retry failed: ${error}`),
+                        (error) => error !== mqttShutdownError && error !== mqttSupersededError && this.logger.error(`Retry failed: ${error}`),
                     )
                 }
             })
@@ -345,6 +349,7 @@ class MqttHandler {
                 this.latestPublications.delete(topic)
             }
         }
+        this.mqttPublisher?.cancelPending(mqttSupersededError, prefix)
     }
 
     onConnected(callback) {

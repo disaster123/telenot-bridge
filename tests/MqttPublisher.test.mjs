@@ -198,3 +198,17 @@ it('AP8 preserves true zero-byte retained deletions with JSON handling enabled',
     expect(log.warn).not.toHaveBeenCalled()
     config.Connection.mqttConfig.use_json_payload = original
 })
+
+it('AP10 removes invalidated QoS1 packets from mqtt.js outgoing replay as well as pending promises', async () => {
+    const client = {connected: true, outgoing: {}, publish: jest.fn((t, m, o, cb) => {
+        client.outgoing[12] = {cb}
+    }), removeOutgoingMessage: jest.fn(id => {delete client.outgoing[id]})}
+    const log = {debug: jest.fn(), info: jest.fn(), warn: jest.fn(), error: jest.fn()}
+    const publisher = new MqttPublisher(client, log)
+    const pending = publisher.publish('root/native/points/0007/state', 'old', {qos: 1, retain: true})
+    const expected = expect(pending).rejects.toThrow('invalidated')
+    publisher.cancelPending(new Error('invalidated'), 'root/native/')
+    await expected
+    expect(client.removeOutgoingMessage).toHaveBeenCalledWith(12)
+    expect(client.outgoing).toEqual({})
+})
