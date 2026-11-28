@@ -186,3 +186,15 @@ describe('MqttPublisher', () => {
         })
     })
 })
+
+it('AP8 preserves true zero-byte retained deletions with JSON handling enabled', async () => {
+    const original = config.Connection.mqttConfig.use_json_payload
+    config.Connection.mqttConfig.use_json_payload = true
+    const client = {connected: true, publish: jest.fn((t, m, o, cb) => cb())}
+    const log = {debug: jest.fn(), info: jest.fn(), warn: jest.fn(), error: jest.fn()}
+    const publisher = new MqttPublisher(client, log)
+    await publisher.publish('root/native/points/0007/state', Buffer.alloc(0), {retain: true, qos: 1})
+    expect(client.publish.mock.calls[0][1]).toEqual(Buffer.alloc(0))
+    expect(log.warn).not.toHaveBeenCalled()
+    config.Connection.mqttConfig.use_json_payload = original
+})

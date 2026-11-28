@@ -448,3 +448,32 @@ describe('F14 shutdown publication races', () => {
         })
     })
 })
+
+it('AP8 isolates stale completion/finally callbacks across reconnect and panel generations', async () => {
+    await start()
+    await handler.flushPublication(`${config.Connection.mqttConfig.publishTopic}/status`)
+    const callbacks = []
+    client.publish.mockImplementation((topic, message, options, callback) => {
+        if (topic === 'native/point') callbacks.push(callback)
+        else callback?.()
+    })
+    const oldSuccess = jest.fn()
+    handler.queuePublish('native/point', 'ON', {retain: true, qos: 1}, oldSuccess)
+    const old = handler.latestPublications.get('native/point').running.catch(() => {})
+    client.connected = false
+    client.emit('offline')
+    handler.forgetPublications('native/')
+    const latestSuccess = jest.fn()
+    handler.queuePublish('native/point', 'null', {retain: true, qos: 1}, latestSuccess)
+    client.connected = true
+    client.emit('connect')
+    const latest = handler.latestPublications.get('native/point').running
+    await old
+    expect(handler.latestPublications.get('native/point').running).toBe(latest)
+    callbacks[0]()
+    callbacks.at(-1)()
+    await latest
+    expect(oldSuccess).not.toHaveBeenCalled()
+    expect(handler.latestPublications.get('native/point').published).toBe(1)
+    await handler.close()
+})

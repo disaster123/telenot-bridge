@@ -30,6 +30,8 @@ class MqttHandler {
         }
         this.panelTrafficTimeoutMs = timeout
         this.connectionPromise = null
+        this.connectionEpoch = 0
+        this.connectedListeners = new Set()
     }
 
     async initialize() {
@@ -63,10 +65,10 @@ class MqttHandler {
                 will: { topic: `${publishTopic}/status`, payload: 'offline', qos: 1, retain: true },
             })
             this.mqttPublisher = new MqttPublisher(this.mqttClient, this.logger)
-            this.mqttClient.on('message', (topic, message) => {
+            this.mqttClient.on('message', (topic, message, packet) => {
                 for (const listener of this.messageListeners) {
                     try {
-                        Promise.resolve(listener(topic, message.toString())).catch((error) =>
+                        Promise.resolve(listener(topic, message.toString(), packet)).catch((error) =>
                             this.logger.error(`MQTT listener failed: ${error}`),
                         )
                     } catch (error) {
@@ -78,6 +80,7 @@ class MqttHandler {
                 if (this.closing) {
                     return
                 }
+                this.connectionEpoch++
                 this.connectionSubscriptions = new Map()
                 this._isConnected = true
                 connectedOnce = true
@@ -85,6 +88,8 @@ class MqttHandler {
                 this.updateAvailability(true)
                 for (const [topic, entry] of this.latestPublications) {
                     entry.published = 0
+                    entry.running = null
+                    entry.queued = false
                     this.flushPublication(topic).catch(
                         (error) =>
                             error !== mqttShutdownError &&
@@ -95,6 +100,9 @@ class MqttHandler {
                     this.subscribe(topic).catch((error) =>
                         this.logger.error(`Subscription failed: ${error}`),
                     )
+                }
+                for (const listener of this.connectedListeners) {
+                    listener()
                 }
                 resolve()
             })
@@ -108,6 +116,7 @@ class MqttHandler {
             })
             for (const event of ['close', 'offline']) {
                 this.mqttClient.on(event, () => {
+                    this.connectionEpoch++
                     this._isConnected = false
                     this.mqttPublisher.cancelPending(new Error('MQTT connection lost'))
                     this.logger.info(`MQTT connection ${event}`)
@@ -135,9 +144,13 @@ class MqttHandler {
     }
 
     markPanelUnavailable() {
+        const wasLive = this.panelDeadline > 0
         this.panelDeadline = 0
         clearTimeout(this.panelTimer)
         this.panelTimer = null
+        if (wasLive) {
+            this.telenot?.native?.invalidate('panel-unavailable')
+        }
         this.updateAvailability()
     }
 
@@ -239,6 +252,9 @@ class MqttHandler {
     observePublication(topic, message, options) {
         let entry = this.latestPublications.get(topic)
         if (!entry) {
+            if (this.latestPublications.size >= 70000) {
+                throw new Error('Retained publication limit exceeded')
+            }
             entry = { version: 0, published: 0, running: null }
             this.latestPublications.set(topic, entry)
         }
@@ -260,33 +276,44 @@ class MqttHandler {
         const entry = this.observePublication(topic, message, options)
         entry.onSuccess = onSuccess
         entry.onError = onError
-        if (entry.queued) {
+        const epoch = this.connectionEpoch
+        if (entry.queued === epoch + 1) {
             return
         }
-        entry.queued = true
+        entry.queued = epoch + 1
         this.flushPublication(topic)
             .catch((error) => {
-                if (error !== mqttShutdownError) {
+                if (error !== mqttShutdownError && this.connectionEpoch === epoch && (this.latestPublications.get(topic) === entry || this.closing)) {
                     entry.onError(error)
                 }
             })
             .finally(() => {
-                entry.queued = false
+                if (this.connectionEpoch === epoch && this.latestPublications.get(topic) === entry) {
+                    entry.queued = false
+                }
             })
     }
 
-    // Coalesce to the latest retained value, with one write per topic in flight.
-    // Only successful callbacks advance published; reconnect retries failures.
+    // Connection epochs and entry identity protect against callbacks from an old
+    // broker connection or a panel generation that has already been discarded.
     flushPublication(topic) {
         const entry = this.latestPublications.get(topic)
+        if (!entry) {
+            return Promise.resolve()
+        }
         if (entry.running) {
             return entry.running
         }
+        const epoch = this.connectionEpoch
         let failed = false
-        entry.running = (async () => {
-            while (!this.closing && entry.published !== entry.version) {
+        const current = () => !this.closing && epoch === this.connectionEpoch && this.latestPublications.get(topic) === entry
+        const running = (async () => {
+            while (current() && entry.published !== entry.version) {
                 const version = entry.version
                 await this.mqttPublisher.publish(topic, entry.message, entry.options)
+                if (!current()) {
+                    return
+                }
                 entry.published = version
                 if (entry.version === version) {
                     entry.onSuccess?.()
@@ -298,16 +325,35 @@ class MqttHandler {
                 throw error
             })
             .finally(() => {
+                if (entry.running !== running) {
+                    return
+                }
                 entry.running = null
-                if (!failed && !this.closing && entry.published !== entry.version) {
+                if (!failed && current() && entry.published !== entry.version) {
                     this.flushPublication(topic).catch(
-                        (error) =>
-                            error !== mqttShutdownError &&
-                            this.logger.error(`Retry failed: ${error}`),
+                        (error) => error !== mqttShutdownError && this.logger.error(`Retry failed: ${error}`),
                     )
                 }
             })
-        return entry.running
+        entry.running = running
+        return running
+    }
+
+    forgetPublications(prefix) {
+        for (const topic of this.latestPublications.keys()) {
+            if (topic.startsWith(prefix)) {
+                this.latestPublications.delete(topic)
+            }
+        }
+    }
+
+    onConnected(callback) {
+        this.connectedListeners.add(callback)
+        return () => this.connectedListeners.delete(callback)
+    }
+
+    removeMessageListener(callback) {
+        this.messageListeners = this.messageListeners.filter(listener => listener !== callback)
     }
 
     /**
@@ -366,6 +412,7 @@ class MqttHandler {
             return this.closePromise
         }
         this.closing = true
+        this.connectedListeners.clear()
         this.rejectConnection?.(new Error('MQTT handler closed before startup completed'))
         this.mqttPublisher?.cancelPending(mqttShutdownError)
         this.panelDeadline = 0
