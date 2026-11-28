@@ -1,0 +1,106 @@
+import { isValidFrame } from '../socket/FrameDecoder.mjs'
+
+export const ACK = Buffer.from('6802026800020216', 'hex')
+
+export function encodeFrame(payload) {
+    if (payload.length < 2 || payload.length > 255) {
+        throw new RangeError('Invalid FT1.2 payload size')
+    }
+    return Buffer.from([0x68, payload.length, payload.length, 0x68, ...payload,
+        payload.reduce((sum, byte) => sum + byte, 0) & 255, 0x16])
+}
+
+// This encoder deliberately exposes only the two read-only discovery operations.
+export function encodeQuery(address = null) {
+    if (address !== null && (!Number.isInteger(address) || address < 0 || address > 65535)) {
+        throw new RangeError('Invalid query address')
+    }
+    return encodeFrame([0x73, 2, 5, 0x10, 0, (address ?? 0) >> 8,
+        (address ?? 0) & 255, address === null ? 0x71 : 0x73, address === null ? 0x24 : 0x0c])
+}
+
+export function decodeText(bytes) {
+    const special = new Map([[0xe1, 'ä'], [0xef, 'ö'], [0xf5, 'ü'], [0xe2, 'ß']])
+    return [...bytes].map((b) => special.get(b) ?? (b >= 32 && b <= 126 ? String.fromCharCode(b) : '?'))
+        .join('').trim()
+}
+
+export function parseFrame(frame) {
+    if (!isValidFrame(frame)) {
+        throw new Error('Invalid FT1.2 frame')
+    }
+    const control = frame[4]
+    const fn = control & 15
+    const kind = fn === 0 ? (control & 0x40 ? 'poll' : 'ack')
+        : fn === 3 ? 'data' : fn === 1 ? 'nak' : 'unknown'
+    const records = []
+    const end = frame.length - 2
+    for (let pos = 6; pos < end;) {
+        if (pos + 2 > end || pos + 2 + frame[pos] > end) {
+            throw new Error('Truncated GMS record')
+        }
+        const type = frame[pos + 1]
+        const raw = Buffer.from(frame.subarray(pos + 2, pos + 2 + frame[pos]))
+        const r = { type, raw, kind: 'unknown' }
+        if ([2, 0x0c, 0x10, 0x24].includes(type)) {
+            const minimum = type === 0x0c ? 6 : type === 0x24 ? 5 : 5
+            if (raw.length < minimum) {
+                throw new Error('Short typed GMS record')
+            }
+            Object.assign(r, { device: raw[0], address: (raw[1] << 8) | raw[2], ext: raw[3] })
+            if (type === 2) {
+                Object.assign(r, { kind: 'message', code: raw[4], restart: (raw[4] & 127) === 0x53 })
+            } else if (type === 0x24) {
+                Object.assign(r, { kind: 'block', bits: raw.subarray(4), occupancy: [0x71, 0x72].includes(r.ext) })
+                if (r.address + r.bits.length * 8 > 65536) {
+                    throw new Error('Block exceeds address space')
+                }
+            } else if (type === 0x0c) {
+                Object.assign(r, { kind: 'area', areas: raw[4], mb: raw[5] })
+            } else {
+                Object.assign(r, { kind: 'query', queryType: raw[4] })
+            }
+        } else if (type === 0x11) {
+            if (raw.length !== 2) {
+                throw new Error('Invalid error record')
+            }
+            Object.assign(r, { kind: 'error', device: raw[0], code: raw[1] })
+        } else if (type === 0x54) {
+            Object.assign(r, { kind: 'text', text: decodeText(raw) })
+        } else if (type === 0x50) {
+            if (raw.length !== 7) {
+                throw new Error('Invalid time record')
+            }
+            r.kind = 'time'
+        } else if (type === 0x56) {
+            r.kind = 'ident'
+        }
+        records.push(r)
+        pos += raw.length + 2
+    }
+    // A genuine SEND_NORM has no records. Other F=0 frames are not send slots.
+    return { control, address: frame[5], kind, poll: kind === 'poll' && records.length === 0, records }
+}
+
+export function eachBit(block, visit) {
+    for (let i = 0; i < block.bits.length * 8; i++) {
+        visit(block.address + i, (block.bits[i >> 3] >> (i & 7)) & 1)
+    }
+}
+
+export function addressHex(address) {
+    return address.toString(16).toUpperCase().padStart(4, '0')
+}
+
+export function pointKind(address, ext) {
+    if (ext === 0x71) {
+        return 'input'
+    }
+    if (address >= 0x0570 && address <= 0x05ef) {
+        return 'detection_area_status'
+    }
+    if (address >= 0x05f0 && address <= 0x066f) {
+        return 'detection_area_bypass'
+    }
+    return address >= 0x0530 && address <= 0x066f ? 'system_status' : 'output'
+}
