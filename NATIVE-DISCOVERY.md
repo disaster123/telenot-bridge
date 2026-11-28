@@ -38,8 +38,10 @@ suspended during that window. Mutating controls gain no automatic retries.
 
 There is one discovery request outstanding. Occupancy uses the byte-exact query
 `680909687302051000000071241F16`, accepting input (0x71) and output (0x72) blocks
-from that request. Each attempt collects multiple blocks for four seconds; at most
-three attempts are sent. Text queries use extension 0x73 and query type 0x0C, with
+from that request. Each attempt collects multiple blocks until a four-second quiet window; at most
+three attempts are sent, with a twelve-second collection cap per attempt. Both
+well-formed namespaces can complete acquisition after quiet on the first attempt
+without establishing authoritative deletion coverage. Text queries use extension 0x73 and query type 0x0C, with
 one retry after a four-second timeout. A bounded 250 ms backoff and every send are
 driven by subsequent genuine panel polls. There is no extra wire polling timer.
 Consequently elapsed scan time depends on actual panel poll intervals.
@@ -206,7 +208,7 @@ For the minimal raw evidence, run one normal scan with `LOGLEVEL=debug` and reta
 only lines containing `Native coverage block:`. Each line contains the generation,
 request attempt, device, extension, base, byte length, inclusive end and whether the
 namespace was accepted. It contains no names, identifiers, status bytes, or occupied
-bit values. Keep all blocks from all three attempts, including repeated headers;
+bit values. Keep all blocks from every attempt actually sent (up to three), including repeated headers;
 this distinguishes split/overlapping responses and delayed blocks. Also retain the
 `coverage` section of `native/discovery`. Do not share an unfiltered debug log or
 inventory: other existing log lines/topics can contain names or sensitive values.
@@ -238,7 +240,7 @@ Every group publishes:
 | Field | Exact payload |
 | --- | --- |
 | `name` | Original decoded panel name, including duplicate names. Null/blank/pending/timed-out names use the nonempty sentinel `UNKNOWN`. |
-| `name_status` | `known`, `blank`, `pending`, `timeout`, `unsupported`, or `unknown` during invalidation. This distinguishes a literal panel name `UNKNOWN` from the sentinel. |
+| `name_status` | `known`, `blank`, `pending`, `timeout`, additive `error`, `unsupported`, or `unknown` during invalidation. This distinguishes a literal panel name `UNKNOWN` from the sentinel. |
 | `state` | `ON`, `OFF`, or `UNKNOWN` when state coverage is missing/expired/invalid. |
 | `valid` | Lowercase `true` or `false`; validity of this point's `state` only. |
 
@@ -396,3 +398,38 @@ bounded progression, diagnostics rate limiting and no timer leaks. Real panel
 cadence, reserved-slot effectiveness and total scan time remain pending hardware
 checks. Reserving regular slots can lengthen naming; protecting truthful state
 validity takes precedence over maximizing query throughput.
+
+
+## F24 acquisition completion and conservative deletion
+
+`Discovery::advance` now treats a successful collection differently from proof of
+address-space completeness. An outstanding occupancy attempt must receive both
+nonempty, well-formed, supported-device 0x71 and 0x72 namespaces, with no accumulated
+occupancy conflict, and then four seconds of quiet after its last accepted block.
+That suffices to advance to names. Accepted split or duplicate blocks extend the
+quiet window; the per-attempt collection deadline is capped at twelve seconds so
+a never-quiet stream cannot stall the bounded scan indefinitely. Missing,
+unsupported or conflicting responses retain up to three attempts. Exhaustion still
+preserves the partial occupied inventory and performs bounded naming. No particular
+base, response length, count or installation-specific layout is a completion rule.
+
+This follows the reference's distinction imperfectly but conservatively:
+`core/discovery.rs::belegt_complete` detects presence of both namespaces (not full
+coverage); complex runtime queues every occupied text query after that condition.
+The hiplex path additionally waits four seconds after its last input block. Node
+uses an explicit quiet collection window for complex too, to collect split blocks,
+and adds an absolute collection cap. This is an acquisition scheduling rule, not
+an inferred complex400 protocol terminator. `scanComplete` still means bounded
+acquisition/naming finished, possibly partial; `occupancyAuthoritative` still comes
+from the unchanged conservative F16 coverage proof. MQTT fields/topics, the
+journal and the no-deletion-after-partial rule are unchanged.
+
+The known 0x80 reporting/bypass address offset proves a status relationship, not
+identity of names, 0x0C area metadata or all supported point semantics. The reference
+stores names by individual address and queries every occupied address; it supplies
+no universal text/metadata alias guarantee. Node therefore keeps separate name
+requests for reporting areas, bypass points and every other occupied point, even
+when their names happen to match. No name-based deduplication or speculative
+metadata reuse is introduced. The safe speedup removes redundant successful
+occupancy retries only. F23's regular slots can still lengthen total naming; actual
+freshness and timing must be checked on hardware before tuning that tradeoff.

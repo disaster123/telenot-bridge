@@ -34,10 +34,13 @@ export default class Discovery {
     }
 
     advance(now) {
-        if (this.pending && now >= this.pending.deadline) {
+        const occupancyReady = this.pending?.kind === 'occupancy' && !this.pending.aborted &&
+            this.pending.seen.size === 2 && !this.occupancy.conflicted &&
+            now - this.pending.lastBlockAt >= 4000
+        if (this.pending && (occupancyReady || now >= this.pending.deadline)) {
             const expired = this.pending
             this.pending = null
-            if (expired.kind === 'occupancy' && (this.occupancy.authoritative || this.attempts >= 3)) {
+            if (expired.kind === 'occupancy' && (occupancyReady || this.attempts >= 3)) {
                 this.finishOccupancy()
             } else if (expired.kind === 'text' && this.nameAttempts.get(expired.address) >= 2) {
                 this.points.get(expired.address).nameStatus = 'timeout'
@@ -61,7 +64,8 @@ export default class Discovery {
         }
         if (this.phase === 'occupancy') {
             this.attempts++
-            this.pending = { kind: 'occupancy', generation: this.generation, deadline: now + 4000 }
+            this.pending = { kind: 'occupancy', generation: this.generation, deadline: now + 4000,
+                maxDeadline: now + 12000, seen: new Set(), lastBlockAt: null }
             this.changed()
             return encodeQuery()
         }
@@ -130,6 +134,13 @@ export default class Discovery {
             for (const record of packet.records) {
                 if (record.kind === 'block' && record.occupancy) {
                     const accepted = this.occupancy.ingest(record)
+                    if (accepted) {
+                        this.pending.seen.add(record.ext)
+                        this.pending.lastBlockAt = now
+                        // Collect split/duplicate blocks until quiet, with a finite
+                        // attempt cap if the panel never stops returning blocks.
+                        this.pending.deadline = Math.min(this.pending.maxDeadline, now + 4000)
+                    }
                     this.coverageBlock({ generation: this.generation, attempt: this.attempts,
                         device: record.device, ext: record.ext, base: record.address,
                         bytes: record.bits.length, end: record.address + record.bits.length * 8 - 1, accepted })

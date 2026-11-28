@@ -238,4 +238,35 @@ describe.each(['TCP', 'serial'])('native discovery over %s', transport => {
         expect(jest.getTimerCount()).toBe(0)
     })
 
+    it('F24 advances partial but well-formed acquisition after one quiet attempt without authorizing deletion', async () => {
+        const {w, mqtt, deliver} = await setup()
+        await deliver(encodeFrame([0x40, 2]))
+        await deliver(block(0x100, 0x71, [254]))
+        await deliver(block(0x500, 0x72, [254]))
+        await deliver(block(0x100, 1, [255]))
+        await deliver(block(0x500, 2, [255]))
+        for (let tick = 0; tick < 10 && p.native.discovery.phase !== 'complete'; tick++) {
+            await jest.advanceTimersByTimeAsync(3200)
+            const before = w.write.mock.calls.length
+            await deliver(encodeFrame([0x40, 2]))
+            const response = w.write.mock.calls[before][0]
+            if (response.length === 15) {
+                expect(response[11]).toBe(0x73)
+                await deliver(anonymousName((response[9] << 8) | response[10]))
+            } else {
+                await deliver(block(0x100, 1, [255]))
+                await deliver(block(0x500, 2, [255]))
+            }
+        }
+        await jest.advanceTimersByTimeAsync(1)
+        expect(p.native.discovery.phase).toBe('complete')
+        expect(p.native.discovery.attempts).toBe(1)
+        expect(p.native.discovery.points.size).toBe(2)
+        expect(p.native.discovery.occupancy.authoritative).toBe(false)
+        expect(w.write.mock.calls.filter(([b]) => b.length === 15)).toHaveLength(3)
+        expect(mqtt.publish.mock.calls.some(([, payload]) => Buffer.isBuffer(payload) && payload.length === 0)).toBe(false)
+        expect(p.native.store.get(0x100, 1).valid).toBe(true)
+        expect(p.native.store.get(0x500, 2).valid).toBe(true)
+    })
+
 })

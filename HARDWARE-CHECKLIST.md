@@ -140,3 +140,51 @@ claiming verification. Do not export/commit the panel's names or captured telegr
   occupied points and independently valid OFF/ON state regardless of name result.
 
 These follow-up hardware checks have not been performed by the implementation agent.
+
+
+## Pending F24 acquisition retest and exact commands
+
+- [ ] Verify a well-formed supported input/output occupancy response plus quiet can
+  advance to names after one attempt. Retries remain expected for missing/conflicting
+  responses or a stream that does not become quiet. Do not require any particular
+  block lengths/counts or assume that acquisition success makes deletion authoritative.
+- [ ] Keep the conservative coverage gate: the same observed partial address ranges
+  should still yield `occupancyAuthoritative=false`. Confirm no retained JSON/scalar
+  tombstones are emitted by that partial scan and all occupied points remain present.
+- [ ] Compare initial/naming/completion `valid` counts with `Native traffic:` regular
+  block ages/gaps throughout the scan. Collect counts even if scan time increases;
+  zero valid states must not be hidden by a longer timeout or fabricated freshness.
+- [ ] Confirm reporting-area and bypass names remain independently acquired, and
+  existing JSON/scalar topics/field counts and static management remain compatible.
+
+From the existing Node deployment and its existing connection configuration, run:
+
+```sh
+LOGLEVEL=debug NATIVE_DISCOVERY=true USE_JSON_PAYLOAD=true npm start 2>&1 | rg --line-buffered 'Native (coverage block:|scan:|scan invalidated:|traffic:|discovery: (unattributed-panel-error|panel-error|nak))|Unknown native record:|Invalid native records:|Unsupported native'
+```
+
+Or extract precisely those sanitized lines from the file logger after one scan:
+
+```sh
+rg 'Native (coverage block:|scan:|scan invalidated:|traffic:|discovery: (unattributed-panel-error|panel-error|nak))|Unknown native record:|Invalid native records:|Unsupported native' src/logs/combined.log
+```
+
+With the example Compose service already configured to forward the native/JSON
+flags and `LOGLEVEL=debug`, the corresponding extraction is:
+
+```sh
+docker compose logs --no-color telenot | rg 'Native (coverage block:|scan:|scan invalidated:|traffic:|discovery: (unattributed-panel-error|panel-error|nak))|Unknown native record:|Invalid native records:|Unsupported native'
+```
+
+Read only retained aggregate diagnostics (using an existing MQTT client, with
+BROKER and the topic prefix replaced for this installation), for example:
+
+```sh
+mosquitto_sub -h BROKER -t 'telenot/alarm/native/discovery' -t 'telenot/alarm/native/status' -v -C 2
+```
+
+For state changes, inspect the chosen point's existing JSON and scalar topics
+locally in ioBroker; do not share those private values/names or an inventory dump.
+Return to `LOGLEVEL=info` after the investigation. Send the bridge commit,
+anonymized pass/fail/pending results and filtered counts/headers. These F21–F24
+hardware retests remain pending; AP12 removal remains unauthorized.

@@ -31,10 +31,10 @@ describe('occupancy coverage', () => {
         expect(o.points.get(0x500).kind).toBe('unsupported_overlap')
         expect(o.authoritative).toBe(false)
     })
-    it('bounds attempts and waits for multi-block replies', () => {
+    it('bounds attempts when an occupancy namespace is missing', () => {
         const d = new Discovery()
         expect(d.nextRequest(0)).not.toBeNull()
-        d.ingest({kind: 'data', records: [block(0, 0x71, [0xfe]), block(0x500, 0x72, [0xfe])]})
+        d.ingest({kind: 'data', records: [block(0, 0x71, [0xfe])]})
         expect(d.nextRequest(3999)).toBeNull()
         expect(d.nextRequest(4000)).toBeNull()
         expect(d.nextRequest(4250)).not.toBeNull()
@@ -42,7 +42,7 @@ describe('occupancy coverage', () => {
         expect(d.nextRequest(8750)).not.toBeNull()
         expect(d.nextRequest(12750)).toBeNull()
         expect(d.phase).toBe('names')
-        expect(d.points.size).toBe(2)
+        expect(d.points.size).toBe(1)
         expect(d.nextRequest(13000)).not.toBeNull()
     })
 })
@@ -76,4 +76,73 @@ it('F16 caps range diagnostics and logs only block headers during a pending occu
     for (let i = 0; i < 40; i++) d.occupancy.ingest(block(0x1000 + i * 16, 0x71, [255]))
     expect(d.occupancy.summary().returned.inputs.ranges).toHaveLength(32)
     expect(d.occupancy.summary().returned.inputs.rangesTruncated).toBe(true)
+})
+
+it('F24 finishes acquisition after both well-formed namespaces and quiet, independently of deletion authority', () => {
+    const d = new Discovery()
+    d.nextRequest(0)
+    d.ingest({kind: 'data', records: [block(0x100, 0x71, [254]), block(0x500, 0x72, [254])]}, 0)
+    // A later split block extends collection instead of being dropped at the
+    // first reply's fixed deadline. No installation-specific sizes are assumed.
+    d.ingest({kind: 'data', records: [block(0x200, 0x71, [254])]}, 3900)
+    expect(d.nextRequest(4000)).toBeNull()
+    expect(d.phase).toBe('occupancy')
+    expect(d.nextRequest(7899)).toBeNull()
+    expect(d.nextRequest(7900)).toBeNull()
+    expect(d.phase).toBe('names')
+    expect(d.attempts).toBe(1)
+    expect(d.points.size).toBe(3)
+    expect(d.occupancy.authoritative).toBe(false)
+    expect(d.nextRequest(8150)).not.toBeNull()
+    expect(d.pending.kind).toBe('text')
+    expect(d.attempts).toBe(1)
+})
+
+it('F24 retains bounded retries for conflicting occupancy without dropping occupied points', () => {
+    const d = new Discovery()
+    let now = 0
+    for (let attempt = 0; attempt < 3; attempt++) {
+        expect(d.nextRequest(now)).not.toBeNull()
+        d.ingest({kind: 'data', records: [block(0x100, 0x71, [254]), block(0x500, 0x72, [254])]}, now)
+        d.ingest({kind: 'data', records: [block(0x100, 0x71, [255])]}, now)
+        now += 4000
+        expect(d.nextRequest(now)).toBeNull()
+        now += 250
+    }
+    expect(d.attempts).toBe(3)
+    expect(d.phase).toBe('names')
+    expect(d.points.has(0x100)).toBe(true)
+    expect(d.occupancy.authoritative).toBe(false)
+})
+
+it('F24 does not complete acquisition from unsolicited, wrong-device or expired occupancy replies', () => {
+    const d = new Discovery()
+    const valid = {kind: 'data', records: [block(0x100, 0x71, [255]), block(0x500, 0x72, [255])]}
+    d.ingest(valid, 0)
+    expect(d.points.size).toBe(0)
+    d.nextRequest(0)
+    d.ingest({kind: 'data', records: [block(0x100, 0x71, [255], 2), block(0x500, 0x72, [255])]}, 0)
+    d.ingest(valid, 4001)
+    d.nextRequest(4001)
+    expect(d.phase).toBe('occupancy')
+    expect(d.attempts).toBe(1)
+    d.nextRequest(4251)
+    expect(d.attempts).toBe(2)
+})
+
+it('F24 caps a never-quiet collection window and cannot let duplicate blocks stall acquisition forever', () => {
+    const d = new Discovery()
+    let start = 0
+    for (let attempt = 0; attempt < 3; attempt++) {
+        d.nextRequest(start)
+        for (let delay = 0; delay < 12000; delay += 3000) {
+            d.ingest({kind: 'data', records: [block(0x100, 0x71, [255]), block(0x500, 0x72, [255])]}, start + delay)
+            expect(d.nextRequest(start + delay + 1)).toBeNull()
+        }
+        d.nextRequest(start + 12000)
+        start += 12250
+    }
+    expect(d.attempts).toBe(3)
+    expect(d.phase).toBe('complete')
+    expect(d.occupancy.authoritative).toBe(false)
 })
