@@ -16,6 +16,8 @@ This Node.js application serves as a bridge between the **Telenot Complex 400H**
 
 Compared to the official Interface KNX 400 IP, this solution is significantly more cost-effective but does not provide the same level of robustness, features and is not VdS certified.
 
+**Note:** The RS-232 port of the Telenot system must be configured for **GMS output** (consult your installer).
+
 ---
 
 ## 🚀 Features
@@ -33,22 +35,42 @@ Compared to the official Interface KNX 400 IP, this solution is significantly mo
 
 ## 🔧 Hardware Requirement
 
-To use this package, you need an RS232 to Ethernet TCP/IP server module. Specifically:
-	•	USR-TCP232-302 Tiny - RS232 to Ethernet TCP/IP Server Module
-   •	straight-through RS-232 Cable
+You have three options to connect to your Telenot alarm system's RS232 port:
 
-This module allows your program to connect using a socket connection to receive data from the Telenot system. The connection on the USR needs to be configured accordingly to Telenot which is 9.600 bps, 8bit size, no parity and stop bits 1 bit. Further more the RS-232 port of the Telenot needs to be configured for GMS output.
+### Option A: Direct serial connection (local tty device)
+
+- Connect the Telenot RS232 port directly to your server's serial port (e.g., `/dev/ttyS0` or `/dev/ttyUSB0`)
+- Requires a straight-through RS-232 cable or USB-to-RS232 adapter
+- Set `SERIAL_TTY_PATH=/dev/ttyS0` in your `.env` file
+- See [Serial device setup](#serial-device-setup-udev--docker-compose) section below
+
+### Option B: RS232-to-Ethernet TCP/IP converter
+
+- USR-TCP232-302 Tiny (or similar RS232-to-Ethernet module)
+- Configure the module: 9600 bps, 8-bit, no parity, 1 stop bit
+- Set `TELNETHOST` and `TELNETPORT` in your `.env` file
+
+### Option C: socat TCP bridge
+
+- Use `socat` to create a TCP server from a local serial device
+- Set `TELNETHOST` and `TELNETPORT` in your `.env` file
+
+```sh
+USB_SERIAL_DEVICE=/dev/ttyS0
+LISTENPORT=12055
+socat TCP-L:${LISTENPORT},reuseaddr,fork,sndbuf=8192,rcvbuf=8192,cork ${USB_SERIAL_DEVICE},b9600,raw,echo=0
+```
 
 ## 🔧 Configuration
 
-* Rename .env.example to .env:
+- Rename .env.example to .env:
 
 ```bash
 cp -r config-example config
 cp .env.example .env
 ```
 
-* Edit the .env file with your configuration:
+- Edit the .env file with your configuration:
 
 ```bash
 # MQTT Configuration
@@ -57,16 +79,66 @@ MQTTPORT=1883
 MQTTUSER="your_mqtt_username"
 MQTTPASSWORD="your_mqtt_password"
 
-# Telnet Configuration
+# Transport Configuration (choose one)
+# Option A: TCP converter (telnet-style)
 TELNETHOST=your_telenot_ip
 TELNETPORT=your_telenot_port
+
+# Option B: local serial device
+SERIAL_TTY_PATH=/dev/ttyUSB0
+SERIAL_BAUDRATE=9600
 
 # Other configurations...
 ```
 
-* Configure your sensors in `src/config/`:
+- Configure your sensors in `src/config/`:
   - See [Configuration Guide](src/config-example/README.md) for detailed instructions
   - Includes device type mapping, Telenot terminology, and troubleshooting
+
+## Serial device setup (udev + docker-compose)
+
+If you choose a local serial device (set `SERIAL_TTY_PATH`), follow these steps to give the container safe access to the device `/dev/ttyS0`.
+
+1. Create a host group and a udev rule so the device is owned by that group with rw permissions:
+
+```bash
+# create group
+sudo groupadd telenot
+
+# create udev rule (owner group `telenot`, mode 0660)
+echo 'KERNEL=="ttyS0", GROUP="telenot", MODE="0660"' | sudo tee /etc/udev/rules.d/99-telenot-tty.rules
+
+# reload rules and trigger
+sudo udevadm control --reload-rules
+sudo udevadm trigger --type=devices --action=change /dev/ttyS0
+
+# add your host user to the group (log out/in afterwards)
+sudo usermod -aG telenot $USER
+
+# verify
+ls -l /dev/ttyS0
+```
+
+2. Map the device into the container and add the host group to the container process in `docker-compose.yaml`:
+
+```yaml
+services:
+   telenot:
+      devices:
+         - /dev/ttyS0:/dev/ttyS0
+      group_add:
+         - telenot
+      environment:
+         - SERIAL_TTY_PATH=/dev/ttyS0
+         - SERIAL_BAUDRATE=9600
+```
+
+**Notes:**
+
+- Using `group_add` lets the container process access the device without running as root.
+- Alternatively, create the same `telenot` group inside the image (matching the GID) and run the container user in that group.
+- Avoid `MODE="0666"` or `privileged: true` in production for security reasons.
+- The socat bridge is useful for testing or when you need network-based access to a local serial port.
 
 ## 🏃‍♂️ Usage
 
@@ -84,9 +156,7 @@ docker run -i -t \
 
 Ensure that `HOMEASSISTANT_AUTODISCOVERY` is set to true in your `.env` file to enable automatic discovery of your Telenot sensors in HomeAssistant.
 
-
 ## 📦 Development
-
 
 ```bash
 # Clone the repository
@@ -115,9 +185,10 @@ For coverage report:
 Contributions are welcome! Please open an issue or submit a pull request.
 
 ## 🙏 Acknowledgements
-* [Michel Munzert](https://github.com/michelde) for the initial application that inspired this project.
-* Telenot for their robust alarm systems.
-* HomeAssistant community for making smart home integration accessible.
+
+- [Michel Munzert](https://github.com/michelde) for the initial application that inspired this project.
+- Telenot for their robust alarm systems.
+- HomeAssistant community for making smart home integration accessible.
 
 ## 📄 License
 

@@ -11,6 +11,8 @@ services:
             - MQTTPASSWORD=${MQTTPASSWORD}
             - TELNETHOST=${TELNETHOST}
             - TELNETPORT=${TELNETPORT}
+            - SERIAL_TTY_PATH=${SERIAL_TTY_PATH}
+            - SERIAL_BAUDRATE=${SERIAL_BAUDRATE}
             - DISCOVER=${DISCOVER}
             - PUBLISHTOPIC=${PUBLISHTOPIC}
             - STATETOPIC=${STATETOPIC}
@@ -21,5 +23,9 @@ services:
         build:
             context: .
             dockerfile: Dockerfile
+        devices:
+            - /dev/ttyS0:/dev/ttyS0
+        group_add:
+            - telenot
         volumes:
             - .:/usr/src/app
