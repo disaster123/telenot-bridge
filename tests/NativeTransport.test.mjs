@@ -90,7 +90,7 @@ describe.each(['TCP', 'serial'])('native discovery over %s', transport => {
         await jest.advanceTimersByTimeAsync(250)
         await deliver(poll)
         expect(p.native.discovery.phase).toBe('complete')
-        const point = mqtt.queuePublish.mock.calls.filter(([t]) => t.endsWith('/0007/state')).at(-1)
+        const point = mqtt.queuePublish.mock.calls.filter(([t]) => t.endsWith('/points/0007/state')).at(-1)
         expect(JSON.parse(point[1])).toMatchObject({name: 'MA-MG08', state: 'OFF', valid: true})
         const requests = w.write.mock.calls.filter(([b]) => b.length === 15).length
         await deliver(Buffer.concat([poll, block(0, 1, [255]), poll]))

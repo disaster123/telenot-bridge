@@ -43,7 +43,7 @@ describe('automatic opt-in native lifecycle', () => {
         expect(send).toHaveBeenLastCalledWith(encodeQuery())
         await p.socketHandler.handleData(block(0, 0x71, [0x7f]))
         await jest.advanceTimersByTimeAsync(1)
-        const state = mqtt.queuePublish.mock.calls.filter(c => c[0].endsWith('/0007/state')).at(-1)
+        const state = mqtt.queuePublish.mock.calls.filter(c => c[0].endsWith('/points/0007/state')).at(-1)
         expect(JSON.parse(state[1])).toMatchObject({name: null, state: 'ON', valid: true})
         expect(p.native.discovery.points.size).toBe(1)
     })

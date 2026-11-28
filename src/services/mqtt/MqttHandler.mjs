@@ -256,7 +256,7 @@ class MqttHandler {
     observePublication(topic, message, options) {
         let entry = this.latestPublications.get(topic)
         if (!entry) {
-            if (this.latestPublications.size >= 70000) {
+            if (this.latestPublications.size >= 350000) {
                 throw new Error('Retained publication limit exceeded')
             }
             entry = { version: 0, published: 0, running: null }

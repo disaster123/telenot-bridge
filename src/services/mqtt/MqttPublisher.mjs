@@ -35,9 +35,10 @@ class MqttPublisher {
             }
 
             this.logger.debug(`Preparing to publish message to topic: ${topic}`)
+            const { payloadFormat, ...publishOptions } = options
             let payload = message
 
-            if (config.Connection.mqttConfig.use_json_payload && typeof message === 'string') {
+            if (payloadFormat !== 'scalar' && config.Connection.mqttConfig.use_json_payload && typeof message === 'string') {
                 // Skip JSON parsing for specified topics
                 const skipJsonParsing = topic === config.Connection.mqttConfig.stateTopic
 
@@ -78,7 +79,7 @@ class MqttPublisher {
             complete.topic = topic
             this.pending.add(complete)
             try {
-                this.mqttClient.publish(topic, payload, options, complete)
+                this.mqttClient.publish(topic, payload, publishOptions, complete)
             } catch (error) {
                 complete(error)
             }

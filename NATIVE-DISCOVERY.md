@@ -99,8 +99,8 @@ addressing and authorization behavior.
 
 ## MQTT contract
 
-All native topics live under the configured `<publishTopic>/native/`, use retained
-QoS 1 JSON, and publish only changed payloads:
+The existing JSON topics under the configured `<publishTopic>/native/` retain
+QoS 1 and publish only changed payloads:
 
 | Suffix | Payload |
 | --- | --- |
@@ -117,7 +117,7 @@ when names arrive; ordinary bit changes update only point state and relevant sta
 
 MQTT reconnect replays the latest cached inventory/state without GMS rediscovery.
 Connection epochs and publication identity reject stale callbacks. The retained
-publication map is capped at 70000 entries; transport queues are capped at 128;
+publication map is capped at 350000 entries (including scalar fields); transport queues are capped at 128;
 address stores and retained cleanup knowledge are bounded by the 16-bit address
 space. MQTT publications never hold the panel response path. Panel restart,
 transport disconnect and liveness timeout invalidate scan/state generations,
@@ -214,3 +214,65 @@ Block headers can establish what this panel returned. Authoritative deletion sti
 requires independent documentation/captures establishing why that returned extent
 is complete for the specific panel/firmware/configuration; do not infer it from
 counts, repeated replies, name-query success, or the output address window alone.
+
+
+## F17 ioBroker scalar topics
+
+The existing JSON point topics and legacy topics remain unchanged. In parallel,
+native discovery publishes retained QoS1 UTF-8 scalar fields under
+`<publishTopic>/native/<group>/XXXX/<field>`. `XXXX` is the same uppercase four-digit
+point address used by JSON. No name becomes part of a topic, no manual mapping is
+needed, and no scalar topic enables control.
+
+| Group | Protocol-confirmed source |
+| --- | --- |
+| `inputs` | Occupied input namespace (0x71), cyclic state from 0x01. |
+| `reporting_areas` | Occupied output status addresses 0570–05EF. |
+| `reporting_area_bypasses` | Separate occupied bypass points 05F0–066F; never folded into another point's name or identity. |
+| `security_areas` | Only the verified area-1 block 0530–0537, with one topic per status-bit address. These are status points, not eight different security areas. |
+| `system_status` | Other system status at 0538–056F; no inferred area number. |
+| `outputs` | Remaining supported occupied outputs at 0500–052F and 0670–077F. |
+
+Every group publishes:
+
+| Field | Exact payload |
+| --- | --- |
+| `name` | Original decoded panel name, including duplicate names. Null/blank/pending/timed-out names use the nonempty sentinel `UNKNOWN`. |
+| `name_status` | `known`, `blank`, `pending`, `timeout`, `unsupported`, or `unknown` during invalidation. This distinguishes a literal panel name `UNKNOWN` from the sentinel. |
+| `state` | `ON`, `OFF`, or `UNKNOWN` when state coverage is missing/expired/invalid. |
+| `valid` | Lowercase `true` or `false`; validity of this point's `state` only. |
+
+Thus an unnamed point can have `name=UNKNOWN`, `name_status=timeout`, `state=OFF`,
+`valid=true`. In ioBroker, consume these payloads directly, comparing `state` to
+`ON`/`OFF` and gating it with `valid=true`. Never convert `UNKNOWN` to OFF or use
+name availability as state validity. Empty payloads are reserved for authoritative
+retained deletion, so a blank name does not silently remove its retained topic.
+Scalar fields are explicitly passed through JSON-payload mode without parsing,
+JSON wrapping or invalid-JSON warnings, even if a name begins with `{`, `[` or `"`.
+
+`reporting_areas/XXXX` additionally publishes `disabled` (`ON`/`OFF`/`UNKNOWN`)
+and `disabled_valid` (`true`/`false`). This is a read-only projection from the
+separately discovered, protocol-confirmed occupied bypass point at `XXXX + 0080`.
+Both source kinds/extensions must match the verified ranges. Status coverage alone,
+matching names, or an address calculation alone cannot confirm the pair. Disabled
+validity is independent: the main state may be valid while disabled is unknown,
+or disabled may be valid while the main state is unknown. The bypass's original
+name/state/validity remain accessible under `reporting_area_bypasses/YYYY` and the
+existing JSON point topic.
+
+`security_areas/XXXX` additionally publishes `area=1` and `status_label`:
+0530=`disarmed`, 0531=`armed_home`, 0532=`armed_away`, 0533=`alarm`,
+0535=`ready_home`, 0536=`ready_away`. Unverified bit meanings at 0534/0537 use
+`status_label=UNKNOWN`. These labels describe the bit's protocol meaning; they do
+not rename the panel point, summarize the entire area's mode, or infer multi-area
+semantics. During invalidation, metadata may also be `UNKNOWN` until rediscovery.
+
+Scalar values are change-only, with the same reconnect replay and generation
+invalidation as JSON. The retained inventory adds `scalarPoints`: bounded,
+validated numeric address/protocol-group pairs without names or states. This
+extends the existing cleanup journal to cover all scalar fields, including a
+superseded namespace at the same numeric address. Reset/process restart/partial
+scans invalidate such stale scalar values; they do not delete topics. Only the
+unchanged authoritative occupancy gate permits zero-byte cleanup. Journal entries
+remain until all JSON/scalar tombstones and the final inventory are acknowledged.
+Old schema-1 inventories without `scalarPoints` remain readable.

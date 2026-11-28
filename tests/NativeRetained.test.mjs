@@ -63,10 +63,70 @@ describe('retained native lifecycle', () => {
 it('AP10 invalidates prior-process retained states before partial discovery can leave stale values live', () => {
     const {p, d, store, mqtt} = setup()
     p.readPrior(prior())
-    const point = mqtt.queuePublish.mock.calls.find(([topic]) => topic.endsWith('/0007/state'))
+    const point = mqtt.queuePublish.mock.calls.find(([topic]) => topic.endsWith('/points/0007/state'))
     expect(JSON.parse(point[1])).toMatchObject({address: 7, state: null, valid: false})
     p.snapshot(d, store, true)
     expect(p.inventory.cleanupAddresses).toEqual([7, 8])
     expect(mqtt.publish).not.toHaveBeenCalled()
+    store.close()
+})
+
+it('F17 journals scalar cleanup across interruptions and never deletes on partial coverage', async () => {
+    const {p, d, store, mqtt, writes} = setup()
+    p.readPrior(JSON.stringify({schema: 1, panel: 'complex400', scope: 'root/native', points: [],
+        cleanupAddresses: [0x570], scalarPoints: [{address: 0x570, group: 'reporting_areas'}]}))
+    p.snapshot(d, store, true)
+    expect(mqtt.publish).not.toHaveBeenCalled()
+    expect(p.inventory.scalarPoints).toEqual([{address: 0x570, group: 'reporting_areas'}])
+    Object.defineProperty(d.occupancy, 'authoritative', {get: () => true})
+    mqtt.publish.mockImplementation(async (topic, value) => {
+        writes.push([topic, value])
+        if (topic.endsWith('/reporting_areas/0570/state')) throw new Error('interrupted')
+    })
+    p.snapshot(d, store, true)
+    await p.cleaning
+    expect(p.inventory.cleanupAddresses).toEqual([0x570])
+    expect(p.inventory.scalarPoints).toHaveLength(1)
+    const next = setup()
+    next.p.readPrior(JSON.stringify(p.inventory))
+    Object.defineProperty(next.d.occupancy, 'authoritative', {get: () => true})
+    next.p.snapshot(next.d, next.store, true)
+    await next.p.cleaning
+    const clears = next.writes.filter(([, v]) => Buffer.isBuffer(v))
+    expect(clears.map(([t]) => t)).toEqual(['root/native/points/0570/state',
+        ...['name', 'name_status', 'state', 'valid', 'disabled', 'disabled_valid'].map(f => `root/native/reporting_areas/0570/${f}`)])
+    expect(clears.every(([, v]) => v.length === 0)).toBe(true)
+    expect(JSON.parse(next.writes.at(-1)[1])).toMatchObject({cleanupAddresses: [], scalarPoints: []})
+    expect(JSON.parse(next.writes.find(([t, v]) => t.endsWith('/inventory') && typeof v === 'string')[1]).scalarPoints).toHaveLength(1)
+    store.close()
+    next.store.close()
+})
+
+it('F17 rejects untrusted scalar journal groups before adding cleanup knowledge', () => {
+    const {p, store} = setup()
+    for (const profile of [{address: 1, group: 'outputs'}, {address: -1, group: 'inputs'},
+        {address: 0x570, group: '../reporting_areas'}, {address: 0x570, group: 'security_areas'}]) {
+        p.readPrior(JSON.stringify({schema: 1, panel: 'complex400', scope: 'root/native', points: [],
+            cleanupAddresses: [1], scalarPoints: [profile]}))
+    }
+    expect(p.scalarPoints.size).toBe(0)
+    expect(p.remembered.size).toBe(0)
+    store.close()
+})
+
+it('F17 invalidates a superseded namespace but clears its scalar topics only after authoritative coverage', async () => {
+    const {p, d, store, mqtt, writes} = setup()
+    p.readPrior(JSON.stringify({schema: 1, panel: 'complex400', scope: 'root/native', points: [],
+        cleanupAddresses: [], scalarPoints: [{address: 0x510, group: 'inputs'}]}))
+    d.occupancy.ingest({occupancy: true, device: 0, address: 0x510, ext: 0x72, bits: Buffer.from([254])})
+    p.snapshot(d, store, true)
+    expect(mqtt.queuePublish.mock.calls.filter(([t]) => t.endsWith('/inputs/0510/valid')).at(-1)[1]).toBe('false')
+    expect(mqtt.publish).not.toHaveBeenCalled()
+    Object.defineProperty(d.occupancy, 'authoritative', {get: () => true})
+    p.snapshot(d, store, true)
+    await p.cleaning
+    const clears = writes.filter(([, v]) => Buffer.isBuffer(v)).map(([t]) => t)
+    expect(clears).toEqual(['name', 'name_status', 'state', 'valid'].map(f => `root/native/inputs/0510/${f}`))
+    expect(p.inventory.scalarPoints).toEqual([{address: 0x510, group: 'outputs'}])
     store.close()
 })

@@ -478,7 +478,9 @@ it('AP8 isolates stale completion/finally callbacks across reconnect and panel g
     await handler.close()
 })
 
-it('AP10 reconnects MQTT by replaying native snapshots without another GMS query', async () => {
+it('F17 replays JSON and scalar state on MQTT reconnect without GMS rediscovery or stale reset values', async () => {
+    const oldJson = config.Connection.mqttConfig.use_json_payload
+    config.Connection.mqttConfig.use_json_payload = true
     const oldNative = config.NativeDiscovery
     const oldTelenot = config.Telenot
     config.NativeDiscovery = true
@@ -509,9 +511,25 @@ it('AP10 reconnects MQTT by replaying native snapshots without another GMS query
         const topic = `${config.Connection.mqttConfig.publishTopic}/native/points/0000/state`
         expect(JSON.parse(client.publish.mock.calls.filter(([t]) => t === topic).at(-1)[1])).toMatchObject({valid: true, state: 'ON'})
         expect(panel.native.discovery.attempts).toBe(1)
+        const scalar = `${config.Connection.mqttConfig.publishTopic}/native/inputs/0000`
+        await handler.flushPublication(`${scalar}/state`)
+        expect(client.publish.mock.calls.filter(([t]) => t === `${scalar}/state`).at(-1)[1]).toBe('ON')
+        expect(client.publish.mock.calls.filter(([t]) => t === `${scalar}/valid`).at(-1)[1]).toBe('true')
+        client.connected = false
+        client.emit('offline')
+        panel.socketHandler.resetConnection()
+        await jest.advanceTimersByTimeAsync(1)
+        client.connected = true
+        client.emit('connect')
+        await handler.flushPublication(`${scalar}/state`)
+        await handler.flushPublication(`${scalar}/valid`)
+        expect(client.publish.mock.calls.filter(([t]) => t === `${scalar}/state`).at(-1)[1]).toBe('UNKNOWN')
+        expect(client.publish.mock.calls.filter(([t]) => t === `${scalar}/valid`).at(-1)[1]).toBe('false')
+        expect(panel.socketManager.sendData).toHaveBeenCalledTimes(count)
     } finally {
         await panel?.close()
         await handler.close()
+        config.Connection.mqttConfig.use_json_payload = oldJson
         config.NativeDiscovery = oldNative
         config.Telenot = oldTelenot
     }
