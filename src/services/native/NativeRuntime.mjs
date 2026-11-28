@@ -25,7 +25,8 @@ export default class NativeRuntime {
         const changed = () => this.schedule()
         const freshnessMs = config.Connection.panelTrafficTimeoutMs ?? 60000
         this.discovery = new Discovery({changed, diagnose, coverageBlock: block => {
-            service.logger.debug(`Native coverage block: generation=${block.generation} attempt=${block.attempt} device=${addressHex(block.device).slice(2)} ext=${addressHex(block.ext).slice(2)} base=${addressHex(block.base)} bytes=${block.bytes} end=${addressHex(block.end)} accepted=${block.accepted}`)
+            // Correlate headers with MQTT/progress, not the private request epoch.
+            service.logger.debug(`Native coverage block: generation=${this.store.generation} attempt=${block.attempt} device=${addressHex(block.device).slice(2)} ext=${addressHex(block.ext).slice(2)} base=${addressHex(block.base)} bytes=${block.bytes} end=${addressHex(block.end)} accepted=${block.accepted}`)
         }})
         this.store = new AddressStateStore({changed, diagnose, freshnessMs})
         this.publisher = new NativePublisher(service.mqttHandler, config.Connection.mqttConfig.publishTopic, {diagnose})

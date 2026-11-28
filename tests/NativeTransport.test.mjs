@@ -76,6 +76,9 @@ describe.each(['TCP', 'serial'])('native discovery over %s', transport => {
         }
         await deliver(block(0x500, 0x72, Buffer.alloc(80, 255)))
         expect(p.native.discovery.occupancy.authoritative).toBe(true)
+        const headers = p.logger.debug.mock.calls.filter(([line]) => line.startsWith('Native coverage block:'))
+        expect(headers).toHaveLength(65)
+        expect(headers.every(([line]) => line.includes(`generation=${p.native.store.generation} `))).toBe(true)
         await jest.advanceTimersByTimeAsync(4000)
         await deliver(poll)
         await jest.advanceTimersByTimeAsync(250)
