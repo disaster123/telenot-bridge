@@ -213,10 +213,7 @@ class SocketHandler {
 
             case TelenotMsgType.SYS_INT_ARMED:
                 const stateToPublish = this.virtualStateHandler.mapToExternalState('armed_home')
-                await this.publishToMQTT(
-                    config.Connection.mqttConfig.stateTopic,
-                    stateToPublish,
-                )
+                await this.publishToMQTT(config.Connection.mqttConfig.stateTopic, stateToPublish)
                 await this.publishToMQTT(
                     `${config.Connection.mqttConfig.diagnosticsTopic}/state`,
                     JSON.stringify({

@@ -43,6 +43,7 @@ describe('SerialManager', () => {
         }
 
         mockSerialPort = {
+            open: jest.fn((callback) => callback()),
             on: jest.fn(),
             pipe: jest.fn(() => mockParser),
             write: jest.fn(),
@@ -88,7 +89,7 @@ describe('SerialManager', () => {
         expect(mockSerialPort.on).toHaveBeenCalledWith('open', expect.any(Function))
         expect(InterByteTimeoutParser).toHaveBeenCalledWith({ interval: 50 })
         expect(mockSerialPort.pipe).toHaveBeenCalledWith(expect.any(Object))
-        expect(mockParser.on).toHaveBeenCalledWith('data', onData)
+        expect(mockParser.on).toHaveBeenCalledWith('data', expect.any(Function))
         expect(mockSerialPort.on).toHaveBeenCalledWith('error', expect.any(Function))
         expect(mockSerialPort.on).toHaveBeenCalledWith('close', expect.any(Function))
 
@@ -103,7 +104,6 @@ describe('SerialManager', () => {
 
     it('should reconnect on error', () => {
         serialManager.createConnection(onData, onError, onClose)
-        serialManager.createConnection = jest.fn()
 
         const onSerialError = mockSerialPort.on.mock.calls.find((call) => call[0] === 'error')[1]
         const error = new Error('serial failed')
@@ -114,7 +114,27 @@ describe('SerialManager', () => {
         expect(serialManager.reconnectAttempts).toBe(1)
 
         jest.advanceTimersByTime(serialManager.reconnectInterval)
-        expect(serialManager.createConnection).toHaveBeenCalledWith(onData, onError, onClose)
+        expect(mockSerialPort.open).toHaveBeenCalledTimes(1)
+    })
+
+    it('F02 retries beyond five failures with one port, timer and listener set', () => {
+        serialManager.createConnection(onData, onError, onClose)
+        mockSerialPort.isOpen = false
+        mockSerialPort.open.mockImplementation((callback) => callback(new Error('unplugged')))
+        serialManager.handleReconnect()
+        serialManager.handleReconnect()
+        for (let attempt = 0; attempt < 12; attempt++) {
+            expect(jest.getTimerCount()).toBe(1)
+            jest.advanceTimersByTime(5000)
+        }
+        expect(mockSerialPort.open).toHaveBeenCalledTimes(12)
+        expect(serialManager.reconnectAttempts).toBe(13)
+        expect(mockSerialPort.on.mock.calls.filter(([event]) => event === 'open')).toHaveLength(1)
+        mockSerialPort.open.mockImplementation((callback) => callback())
+        jest.advanceTimersByTime(5000)
+        mockSerialPort.on.mock.calls.find(([event]) => event === 'open')[1]()
+        expect(serialManager.isConnected).toBe(true)
+        expect(jest.getTimerCount()).toBe(0)
     })
 
     it('should send data through serial port when connected', async () => {
@@ -124,7 +144,10 @@ describe('SerialManager', () => {
 
         await serialManager.sendData('hello')
 
-        expect(mockSerialPort.write).toHaveBeenCalledWith(Buffer.from('hello'), expect.any(Function))
+        expect(mockSerialPort.write).toHaveBeenCalledWith(
+            Buffer.from('hello'),
+            expect.any(Function),
+        )
         expect(mockLogger.debug).toHaveBeenCalledWith(
             'Data successfully written to serial port: 68656c6c6f',
         )
@@ -134,7 +157,9 @@ describe('SerialManager', () => {
         serialManager.serialPort = null
         serialManager.isConnected = false
 
-        await expect(serialManager.sendData('hello')).rejects.toThrow('Serial port is not connected')
+        await expect(serialManager.sendData('hello')).rejects.toThrow(
+            'Serial port is not connected',
+        )
     })
 
     it('should close serial connection', () => {

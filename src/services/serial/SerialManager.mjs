@@ -21,7 +21,6 @@ class SerialManager {
         this.serialPort = null
         this.isConnected = false
         this.reconnectAttempts = 0
-        this.maxReconnectAttempts = 5
         this.reconnectInterval = 5000
         this.reconnectTimeout = null
         this.connectionCallbacks = {
@@ -43,6 +42,8 @@ class SerialManager {
 
         this.connectionCallbacks = { onData, onError, onClose }
 
+        if (this.serialPort) return this.serialPort
+
         const serialPort = new SerialPort({
             path,
             baudRate,
@@ -62,9 +63,12 @@ class SerialManager {
             this.logger.info(`Connected to serial device at ${path} (${baudRate} baud)`)
             this.isConnected = true
             this.reconnectAttempts = 0
+            clearTimeout(this.reconnectTimeout)
+            this.reconnectTimeout = null
         })
 
-        parser.on('data', onData)
+        this.parser = parser
+        parser.on('data', (data) => this.connectionCallbacks.onData(data))
         serialPort.on('error', (error) => {
             this.isConnected = false
             onError(error)
@@ -85,28 +89,24 @@ class SerialManager {
      * @private
      */
     handleReconnect() {
-        if (this.reconnectAttempts < this.maxReconnectAttempts) {
-            this.reconnectAttempts++
-            this.logger.info(
-                `Attempting to reconnect serial (${this.reconnectAttempts}/${this.maxReconnectAttempts})...`,
-            )
-
-            if (this.reconnectTimeout) {
-                clearTimeout(this.reconnectTimeout)
+        if (this.reconnectTimeout) return
+        this.reconnectAttempts++
+        this.logger.info(`Attempting to reconnect serial (${this.reconnectAttempts})...`)
+        this.reconnectTimeout = setTimeout(() => {
+            this.reconnectTimeout = null
+            const port = this.serialPort
+            if (!port || port.opening) {
+                this.handleReconnect()
+                return
             }
-
-            this.reconnectTimeout = setTimeout(() => {
-                this.createConnection(
-                    this.connectionCallbacks.onData,
-                    this.connectionCallbacks.onError,
-                    this.connectionCallbacks.onClose,
-                )
-            }, this.reconnectInterval)
-        } else {
-            this.logger.error(
-                'Max serial reconnection attempts reached. Please check the connection manually.',
-            )
-        }
+            // Reuse the port and its listeners; never open competing handles.
+            const reopen = () =>
+                port.open((error) => {
+                    if (error) this.handleReconnect()
+                })
+            if (port.isOpen) port.close(reopen)
+            else reopen()
+        }, this.reconnectInterval)
     }
 
     /**
