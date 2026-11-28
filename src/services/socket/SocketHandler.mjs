@@ -1,5 +1,6 @@
 import config from '../../config/config.mjs'
 import FrameDecoder, { isValidFrame } from './FrameDecoder.mjs'
+import { encodeFrame, addressHex } from '../native/Protocol.mjs'
 import LatestWorkQueue from '../../utils/LatestWorkQueue.mjs'
 
 // Confirmation ACK
@@ -379,6 +380,72 @@ class SocketHandler {
         }
     }
 
+    async routeNativePacket(packet) {
+        // Route per record: a native response must neither fall through to raw
+        // legacy INVALID logging nor hide cyclic status in the same frame.
+        const legacy = this.telenot.native.legacyConfigured
+        for (let index = 0; index < packet.records.length; index++) {
+            const record = packet.records[index]
+            if (record.kind === 'unknown') {
+                this.logger.warn(`Unknown native record: type=${addressHex(record.type).slice(2)} bytes=${record.raw.length}`)
+            } else if (record.kind === 'block') {
+                if (record.occupancy) {
+                    continue
+                }
+                const supported = record.device === 0 || record.ext === 1 && record.device === 0x10
+                if (![1, 2].includes(record.ext) || !supported) {
+                    this.logger.warn(`Unsupported native cyclic namespace: device=${addressHex(record.device).slice(2)} ext=${addressHex(record.ext).slice(2)}`)
+                    continue
+                }
+                if (legacy) {
+                    this.routeLegacyBlock(packet, record)
+                }
+            } else if (record.kind === 'area') {
+                if (record.ext !== 0x73 || ![0, 1].includes(record.device)) {
+                    this.logger.warn('Unsupported native text namespace')
+                }
+            } else if (record.kind === 'message' && legacy) {
+                const records = [record]
+                // Preserve the legacy event's own auxiliary records, never names
+                // belonging to a different addressed record in a mixed frame.
+                while (['time', 'text', 'ident'].includes(packet.records[index + 1]?.kind)) {
+                    records.push(packet.records[++index])
+                }
+                const frame = encodeFrame([packet.control, packet.address,
+                    ...records.flatMap(r => [r.raw.length, r.type, ...r.raw])])
+                const hex = frame.toString('hex')
+                if (this.getMsgType(hex) === TelenotMsgType.INVALID) {
+                    this.logger.warn(`Unhandled native message: code=${addressHex(record.code).slice(2)}`)
+                } else {
+                    await this.parseData(hex, frame)
+                }
+            }
+        }
+    }
+
+    routeLegacyBlock(packet, record) {
+        const content = record.ext === 1 ? config.Telenot?.MELDEGRUPPEN : config.Telenot?.MELDEBEREICHE
+        if (!content) {
+            return
+        }
+        const base = record.ext === 1 ? 0 : 0x500
+        if (record.address === base) {
+            const frame = encodeFrame([packet.control, packet.address, record.raw.length, record.type, ...record.raw])
+            this.telenot.decodeHex(frame, content.name)
+        } else if (record.address >= base && (record.address - base) % 8 === 0) {
+            // Static offsets include the historical header bytes. Translate only
+            // covered bytes for split blocks; never pad missing state with zeroes.
+            const start = (record.address - base) / 8 + 12 - content.offset
+            const bytes = new Map([...record.bits].map((value, i) => [start + i, value]).filter(([i]) => i >= 0))
+            this.telenot.stateManager.handleStateChange(bytes, content.name, content)
+        } else {
+            this.logger.warn('Unsupported legacy cyclic block alignment')
+        }
+        if (record.ext === 2) {
+            SocketHandler.readyToSendData.set(true)
+        }
+    }
+
     close() {
         this.closed = true
         this.publications.stop()
@@ -456,9 +523,10 @@ class SocketHandler {
                         packet = {kind: 'unknown', poll: false, records: []}
                     }
                     await this.telenot.native.coordinator.respond(packet, this.telenot.native.discovery)
-                    if (!this.telenot.native.legacyConfigured) {
-                        continue
+                    if (!this.closed && generation === this.generation) {
+                        await this.routeNativePacket(packet)
                     }
+                    continue
                 } else {
                     await this.socketManager.sendData(CONF_ACK)
                 }

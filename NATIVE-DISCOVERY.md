@@ -299,3 +299,15 @@ The pending [F20 hardware checklist](HARDWARE-CHECKLIST.md) gives local state,
 restart/reconnect, ioBroker, logging and coverage-evidence checks. It has not been
 performed by the implementation agent; AP12 static-management removal remains
 outside this change.
+
+## F21 mixed native/legacy routing
+
+With native mode enabled, validated records are routed individually. Recognized
+occupancy, name, time, identification, query and error records do not enter the
+legacy hex classifier and therefore do not produce raw `INVALID` / `Unknown
+Message Type` logs. Unknown record types, malformed typed records and unsupported
+namespaces remain diagnosed without dumping a mixed frame's names or state bytes.
+Cyclic input/output records still reach configured legacy mappings, including when
+they follow native responses or unknown records in the same frame. Split cyclic
+blocks translate only covered bytes into the existing static offsets. Standalone
+legacy mode, sensor definitions, payloads and control topics are unchanged.

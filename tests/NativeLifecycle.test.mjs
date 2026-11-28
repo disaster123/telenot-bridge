@@ -120,3 +120,36 @@ it('AP10 preserves static legacy topics and alarm mappings alongside native disc
     expect(call[2]).toEqual({retain: true})
     expect(p.stateManager.determineAlarmState()).toBe('armed_home')
 })
+
+it('F21 consumes typed discovery records without raw INVALID logs and preserves mixed legacy cyclic blocks', async () => {
+    const {p, mqtt} = panel({
+        MELDEGRUPPEN: {name: 'MELDEGRUPPEN', offset: 12, positions: [
+            {name: 'Anonymous input', name_ha: 'Anonymous input', topic: 'legacy/input', hex: '00', inverted: false},
+            {name: 'Anonymous split', name_ha: 'Anonymous split', topic: 'legacy/split', hex: '08', inverted: false}]},
+        MELDEBEREICHE: {name: 'MELDEBEREICHE', offset: 10, positions: [
+            {name: 'Anonymous status', name_ha: 'Anonymous status', topic: 'legacy/output', hex: '10', inverted: false}]},
+    })
+    await p.init()
+    const records = [5, 0x24, 0, 0, 0, 0x71, 254,
+        6, 0x0c, 1, 0, 7, 0x73, 254, 8, 1, 0x54, 65,
+        2, 0x11, 0, 0x19, 5, 0x24, 0, 0, 0, 1, 254,
+        5, 0x24, 0, 5, 0, 2, 255]
+    await p.socketHandler.handleData(encodeFrame([0x73, 2, ...records]))
+    const sent = topic => JSON.parse(mqtt.queuePublish.mock.calls.filter(([t]) => t === topic).at(-1)[1])
+    expect(sent('legacy/input').state).toBe('OFF')
+    expect(sent('legacy/output').state).toBe('ON')
+    await p.socketHandler.handleData(encodeFrame([0x73, 2, 1, 0x99, 66, 5, 0x24, 0, 0, 8, 1, 255]))
+    expect(sent('legacy/split').state).toBe('ON')
+    expect(p.logger.warn).toHaveBeenCalledWith('Unknown native record: type=99 bytes=1')
+    expect(p.logger.warn.mock.calls.flat().join(' ')).not.toMatch(/Unknown Message Type|INVALID|6873/)
+    expect(p.logger.debug.mock.calls.flat().join(' ')).not.toContain('INVALID')
+    await p.socketHandler.handleData(encodeFrame([0x73, 2, 5, 0x24, 0]))
+    expect(p.logger.warn).toHaveBeenCalledWith('Invalid native records: Truncated GMS record')
+})
+
+it('F21 reports unknown native records even without static configuration', async () => {
+    const {p} = panel()
+    await p.init()
+    await p.socketHandler.handleData(encodeFrame([0x73, 2, 1, 0x99, 65]))
+    expect(p.logger.warn).toHaveBeenCalledWith('Unknown native record: type=99 bytes=1')
+})
