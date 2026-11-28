@@ -2,7 +2,7 @@ import Discovery from './Discovery.mjs'
 import AddressStateStore from './AddressStateStore.mjs'
 import NativePublisher from './NativePublisher.mjs'
 import TransmitCoordinator from './TransmitCoordinator.mjs'
-import { parseFrame } from './Protocol.mjs'
+import { parseFrame, addressHex } from './Protocol.mjs'
 
 export default class NativeRuntime {
     constructor(service, config) {
@@ -23,7 +23,9 @@ export default class NativeRuntime {
         }
         const changed = () => this.schedule()
         const freshnessMs = config.Connection.panelTrafficTimeoutMs ?? 60000
-        this.discovery = new Discovery({changed, diagnose})
+        this.discovery = new Discovery({changed, diagnose, coverageBlock: block => {
+            service.logger.debug(`Native coverage block: generation=${block.generation} attempt=${block.attempt} device=${addressHex(block.device).slice(2)} ext=${addressHex(block.ext).slice(2)} base=${addressHex(block.base)} bytes=${block.bytes} end=${addressHex(block.end)} accepted=${block.accepted}`)
+        }})
         this.store = new AddressStateStore({changed, diagnose, freshnessMs})
         this.publisher = new NativePublisher(service.mqttHandler, config.Connection.mqttConfig.publishTopic, {diagnose})
         this.coordinator = new TransmitCoordinator(service.socketManager, {diagnose,

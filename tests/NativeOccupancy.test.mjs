@@ -46,3 +46,34 @@ describe('occupancy coverage', () => {
         expect(d.nextRequest(13000)).not.toBeNull()
     })
 })
+
+it('F16 reports synthetic observed ranges without treating their sizes as protocol bounds', () => {
+    const o = new Occupancy()
+    o.ingest(block(0x100, 0x71, Buffer.alloc(34, 255)))
+    o.ingest(block(0x300, 0x71, Buffer.alloc(34, 255)))
+    o.ingest(block(0x500, 0x72, Buffer.alloc(60, 255)))
+    o.ingest(block(0x500, 0x72, Buffer.alloc(60, 255)))
+    expect(o.summary()).toMatchObject({inputs: 544, outputs: 480, authoritative: false,
+        returned: {inputs: {bits: 544, ranges: ['0100-020F', '0300-040F'], rangesTruncated: false},
+            outputs: {bits: 480, ranges: ['0500-06DF']}}})
+    expect(o.points.size).toBe(0)
+    o.ingest(block(0x780, 0x72, [255]))
+    expect(o.summary().returned.outputs.bits).toBe(488)
+    expect(o.summary().accepted.outputs.bits).toBe(480)
+    expect(o.authoritative).toBe(false)
+})
+
+it('F16 caps range diagnostics and logs only block headers during a pending occupancy request', () => {
+    const headers = []
+    const d = new Discovery({coverageBlock: b => headers.push(b)})
+    const packet = {kind: 'data', records: [block(0x100, 0x71, [0xff])]}
+    d.ingest(packet)
+    expect(headers).toEqual([])
+    d.nextRequest(0)
+    d.ingest(packet, 1)
+    expect(headers).toEqual([{generation: 1, attempt: 1, device: 0, ext: 0x71, base: 0x100,
+        bytes: 1, end: 0x107, accepted: true}])
+    for (let i = 0; i < 40; i++) d.occupancy.ingest(block(0x1000 + i * 16, 0x71, [255]))
+    expect(d.occupancy.summary().returned.inputs.ranges).toHaveLength(32)
+    expect(d.occupancy.summary().returned.inputs.rangesTruncated).toBe(true)
+})

@@ -181,3 +181,36 @@ reply for the same address after a new request cannot be distinguished on the wi
 Pending address checks, generation invalidation and the quiet window reject known
 stale cases but do not invent an unavailable protocol identity. Keep the legacy
 mapping until the actual installation and migration have been verified.
+
+## F16 coverage evidence
+
+The reference at the pinned commit does not prove a complete complex400 occupancy
+extent. `telenot-core/src/discovery.rs::belegt_complete` checks only whether both
+extensions were received. `profile.rs::COMPLEX400` defines the 0x0500..0x0780 output
+address window and status subranges; these are semantic address bounds, not a
+promise that an occupancy response covers every address in that window. The GMS
+coverage document explicitly leaves the full scan address space unverified. The
+record layer supplies a base and variable-length bytes without an end-of-scan or
+total-length field. Thus repeated responses or a quiet timeout do not prove the
+absence of further blocks. The deletion gate is unchanged.
+
+A returned count such as 544 input bits or 480 output bits describes one observed
+union of ranges. It is neither the maximum protocol address nor a universal panel
+size. `native/discovery` now adds `coverage.returned` and `coverage.accepted`, each
+with input/output `bits`, inclusive hex `ranges`, and `rangesTruncated`. Returned
+coverage includes the whole supported-device response; accepted output coverage
+is restricted to the existing verified output window. Lists are capped at 32
+ranges; individual debug headers remain available for investigating gaps.
+
+For the minimal raw evidence, run one normal scan with `LOGLEVEL=debug` and retain
+only lines containing `Native coverage block:`. Each line contains the generation,
+request attempt, device, extension, base, byte length, inclusive end and whether the
+namespace was accepted. It contains no names, identifiers, status bytes, or occupied
+bit values. Keep all blocks from all three attempts, including repeated headers;
+this distinguishes split/overlapping responses and delayed blocks. Also retain the
+`coverage` section of `native/discovery`. Do not share an unfiltered debug log or
+inventory: other existing log lines/topics can contain names or sensitive values.
+Block headers can establish what this panel returned. Authoritative deletion still
+requires independent documentation/captures establishing why that returned extent
+is complete for the specific panel/firmware/configuration; do not infer it from
+counts, repeated replies, name-query success, or the output address window alone.

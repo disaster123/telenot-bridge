@@ -2,9 +2,10 @@ import { encodeQuery } from './Protocol.mjs'
 import Occupancy from './Occupancy.mjs'
 
 export default class Discovery {
-    constructor({ changed = () => {}, diagnose = () => {} } = {}) {
+    constructor({ changed = () => {}, diagnose = () => {}, coverageBlock = () => {} } = {}) {
         this.changed = changed
         this.diagnose = diagnose
+        this.coverageBlock = coverageBlock
         this.generation = 0
         this.reset()
     }
@@ -80,7 +81,10 @@ export default class Discovery {
         if (this.pending.kind === 'occupancy') {
             for (const record of packet.records) {
                 if (record.kind === 'block' && record.occupancy) {
-                    this.occupancy.ingest(record)
+                    const accepted = this.occupancy.ingest(record)
+                    this.coverageBlock({ generation: this.generation, attempt: this.attempts,
+                        device: record.device, ext: record.ext, base: record.address,
+                        bytes: record.bits.length, end: record.address + record.bits.length * 8 - 1, accepted })
                     this.changed()
                 }
             }
