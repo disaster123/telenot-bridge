@@ -46,9 +46,12 @@ class MqttPublisher {
                         payload = JSON.stringify(messageObj)
                         this.logger.debug(`Parsed message as JSON for topic ${topic}`)
                     } catch {
-                        this.logger.warn(
-                            `Invalid JSON format for message on topic ${topic}. Sending as plain text.`,
-                        )
+                        // Status and alarm states intentionally use scalar text.
+                        if (['{', '[', '"'].includes(message.trimStart()[0])) {
+                            this.logger.warn(
+                                `Invalid JSON format for message on topic ${topic}. Sending as plain text.`,
+                            )
+                        }
                         payload = message
                     }
                 } else {

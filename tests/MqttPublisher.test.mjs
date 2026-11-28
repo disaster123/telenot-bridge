@@ -1,9 +1,14 @@
-import { jest, describe, it, expect, beforeEach } from '@jest/globals'
+import { jest, describe, it, expect, beforeEach, afterEach } from '@jest/globals'
 import MqttPublisher from '../src/services/mqtt/MqttPublisher.mjs'
 import config from '../src/config/config.mjs'
 
 describe('MqttPublisher', () => {
     let mockClient, mockLogger, mqttPublisher
+    const originalJsonPayload = config.Connection.mqttConfig.use_json_payload
+
+    afterEach(() => {
+        config.Connection.mqttConfig.use_json_payload = originalJsonPayload
+    })
 
     beforeEach(() => {
         mockClient = {
@@ -129,6 +134,44 @@ describe('MqttPublisher', () => {
                 'Failed to publish to test/topic: Publish error',
             )
         })
+    })
+
+    describe('F15 mixed JSON and scalar payloads', () => {
+        it.each([true, false])(
+            'preserves wire payloads with use_json_payload=%s',
+            async (useJson) => {
+                config.Connection.mqttConfig.use_json_payload = useJson
+                mockClient.publish.mockImplementation((topic, message, options, callback) =>
+                    callback(),
+                )
+                const { publishTopic, stateTopic } = config.Connection.mqttConfig
+                const cases = [
+                    [`${publishTopic}/status`, 'online', 'online'],
+                    [`${publishTopic}/status`, 'offline', 'offline'],
+                    [stateTopic, 'armed_away', 'armed_away'],
+                    [stateTopic, 'disarmed', 'disarmed'],
+                    ['alarm/other', 'armed_home', 'armed_home'],
+                    ['sensor', 'ON', 'ON'],
+                    ['sensor', 'OFF', 'OFF'],
+                    ['json', ' { "state": "ON" } ', '{"state":"ON"}'],
+                    ['json', ' [1, 2] ', '[1,2]'],
+                    ['json', ' true ', 'true'],
+                    ['json', ' "text" ', '"text"'],
+                    [stateTopic, ' { "state": "ON" } ', ' { "state": "ON" } '],
+                    ['buffer', Buffer.from('offline'), Buffer.from('offline')],
+                ]
+                for (const [topic, message, normalized] of cases) {
+                    await mqttPublisher.publish(topic, message)
+                    expect(mockClient.publish).toHaveBeenLastCalledWith(
+                        topic,
+                        useJson ? normalized : message,
+                        { retain: true, qos: 0 },
+                        expect.any(Function),
+                    )
+                }
+                expect(mockLogger.warn).not.toHaveBeenCalled()
+            },
+        )
     })
 
     describe('isConnected', () => {
