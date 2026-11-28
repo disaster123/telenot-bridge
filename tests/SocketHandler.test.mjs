@@ -231,6 +231,13 @@ describe('SocketHandler', () => {
             }
         })
 
+        it('F08 publishes ordinary internal arming without an instance config', async () => {
+            await socketHandler.parseData('682c2c68730205020005310162', Buffer.alloc(0))
+            expect(mockTelenot.mqttHandler.publish).toHaveBeenCalledWith(
+                config.Connection.mqttConfig.stateTopic, 'armed_home', { retain: true },
+            )
+        })
+
         it('should handle SYS_INT_ARMED with virtual night mode', async () => {
             mockVirtualStateHandler.mapToExternalState.mockReturnValue('armed_night')
             const hexStr = '682c2c68730205020005310162'
