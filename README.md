@@ -199,3 +199,12 @@ This project is licensed under the ISC License.
 For any questions or support, please open an issue on GitHub.
 
 ✨ Enjoy
+
+Panel availability uses the existing `<publishTopic>/status` topic and MQTT offline
+last will. A broker connection alone reports `offline`; only a complete frame with
+valid length, checksum and terminator makes it `online`. Transport loss or no valid
+panel traffic for `Connection.panelTrafficTimeoutMs` (default 60000 ms) reports
+`offline`. This is a configurable inactivity threshold, not a guaranteed protocol
+heartbeat interval: choose a value above the longest normal interval observed for
+your panel. No polling or new status requests are sent. Broker connectivity remains
+separate internally; reconnecting the broker does not renew panel freshness.

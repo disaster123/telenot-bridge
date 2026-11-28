@@ -97,8 +97,14 @@ class Telenot {
         // Setup Socket
         this.socketManager.createConnection(
             (data) => this.socketHandler.handleData(data),
-            (error) => this.logger.error(`Socket error: ${error}`),
-            () => this.logger.info('Socket connection closed'),
+            (error) => {
+                this.socketHandler.resetConnection()
+                this.logger.error(`Socket error: ${error}`)
+            },
+            () => {
+                this.socketHandler.resetConnection()
+                this.logger.info('Socket connection closed')
+            },
         )
 
         // Publish initial alarm state

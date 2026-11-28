@@ -53,6 +53,7 @@ describe('TelenotService', () => {
 
         mockSocketHandler = {
             handleData: jest.fn(),
+            resetConnection: jest.fn(),
         }
 
         // Create instance with mocks

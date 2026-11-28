@@ -5,6 +5,7 @@ import og from './locations/og.mjs'
 const config = {
     LogLevel: process.env.LOGLEVEL || 'debug',
     Connection: {
+        panelTrafficTimeoutMs: 60000, // Offline after this long without a validated panel frame.
         mqttConfig: {
             broker: process.env.MQTTHOST || 'mqtt://localhost',
             port: parseInt(process.env.MQTTPORT, 10) || 1883,

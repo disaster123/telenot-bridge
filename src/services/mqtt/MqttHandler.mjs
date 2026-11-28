@@ -19,6 +19,12 @@ class MqttHandler {
         this.messageListeners = []
         this.subscriptions = new Set()
         this.latestPublications = new Map()
+        this.panelDeadline = 0
+        this.panelTimer = null
+        const timeout = config.Connection.panelTrafficTimeoutMs ?? 60000
+        if (!Number.isFinite(timeout) || timeout <= 0)
+            throw new Error('panelTrafficTimeoutMs must be positive')
+        this.panelTrafficTimeoutMs = timeout
         this.connectionPromise = null
     }
 
@@ -58,16 +64,13 @@ class MqttHandler {
                 this._isConnected = true
                 connectedOnce = true
                 this.logger.info('Connected to MQTT broker')
+                this.updateAvailability()
                 for (const [topic, entry] of this.latestPublications) {
                     entry.published = 0
                     this.flushPublication(topic).catch((error) =>
                         this.logger.error(`Retry failed: ${error}`),
                     )
                 }
-                this.mqttClient.publish(`${publishTopic}/status`, 'online', {
-                    retain: true,
-                    qos: 1,
-                })
                 for (const topic of this.subscriptions) {
                     this.subscribe(topic).catch((error) =>
                         this.logger.error(`Subscription failed: ${error}`),
@@ -95,6 +98,29 @@ class MqttHandler {
             this.mqttClient.on('reconnect', () => this.logger.info('Reconnecting to MQTT broker'))
         })
         return this.connectionPromise
+    }
+
+    markPanelTraffic() {
+        this.panelDeadline = Date.now() + this.panelTrafficTimeoutMs
+        clearTimeout(this.panelTimer)
+        this.panelTimer = setTimeout(() => this.markPanelUnavailable(), this.panelTrafficTimeoutMs)
+        this.panelTimer.unref?.()
+        this.updateAvailability()
+    }
+
+    markPanelUnavailable() {
+        this.panelDeadline = 0
+        clearTimeout(this.panelTimer)
+        this.panelTimer = null
+        this.updateAvailability()
+    }
+
+    updateAvailability() {
+        const topic = `${config.Connection.mqttConfig.publishTopic}/status`
+        const state = this.isConnected() && Date.now() < this.panelDeadline ? 'online' : 'offline'
+        this.publish(topic, state, { retain: true, qos: 1 }).catch((error) => {
+            if (this.isConnected()) this.logger.error(`Availability publication failed: ${error}`)
+        })
     }
 
     /**
@@ -158,7 +184,9 @@ class MqttHandler {
      * @returns {Promise<void>}
      */
     publish(topic, message, options = {}) {
-        if (!options.retain) return this.mqttPublisher.publish(topic, message, options)
+        if (!options.retain) {
+            return this.mqttPublisher.publish(topic, message, options)
+        }
         let entry = this.latestPublications.get(topic)
         if (!entry) {
             entry = { version: 0, published: 0, running: null }
@@ -179,7 +207,9 @@ class MqttHandler {
     // Only successful callbacks advance published; reconnect retries failures.
     flushPublication(topic) {
         const entry = this.latestPublications.get(topic)
-        if (entry.running) return entry.running
+        if (entry.running) {
+            return entry.running
+        }
         entry.running = (async () => {
             while (entry.published !== entry.version) {
                 const version = entry.version

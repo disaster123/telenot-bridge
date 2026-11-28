@@ -192,7 +192,9 @@ class SocketHandler {
      * @returns {Buffer|null} Response to send back, or null if no response is needed.
      */
     async parseData(hexStr, hex) {
-        if (!isValidFrame(hex)) return null
+        if (!isValidFrame(hex)) {
+            return null
+        }
         const msgType = this.getMsgType(hexStr)
         this.logger.debug(`Parsed msgType: ${msgType} (${MSG_TYPE_NAME[msgType] || 'UNKNOWN'})`)
 
@@ -351,6 +353,11 @@ class SocketHandler {
         }
     }
 
+    resetConnection() {
+        this.decoder.reset()
+        this.telenot.mqttHandler.markPanelUnavailable?.()
+    }
+
     /**
      * Handles incoming data from the socket connection.
      * @param {Buffer} data - The raw data received from the socket.
@@ -364,9 +371,12 @@ class SocketHandler {
         const frames = []
         this.decoder.push(data, (frame) => frames.push(frame))
         for (const frame of frames) {
+            this.telenot.mqttHandler.markPanelTraffic?.()
             try {
                 const sendBack = await this.parseData(frame.toString('hex'), frame)
-                if (sendBack) await this.socketManager.sendData(sendBack)
+                if (sendBack) {
+                    await this.socketManager.sendData(sendBack)
+                }
             } catch (error) {
                 this.logger.error(`Error handling data: ${error}`)
             }

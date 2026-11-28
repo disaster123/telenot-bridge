@@ -145,3 +145,49 @@ describe('F05 retained publication recovery', () => {
         ).toEqual(['ON', 'ON'])
     })
 })
+
+describe('F06 panel availability', () => {
+    it('requires valid traffic and expires even while the broker remains connected', async () => {
+        await start()
+        const topic = `${config.Connection.mqttConfig.publishTopic}/status`
+        await handler.flushPublication(topic)
+        expect(client.publish).toHaveBeenLastCalledWith(
+            topic,
+            'offline',
+            { retain: true, qos: 1 },
+            expect.any(Function),
+        )
+        handler.markPanelTraffic()
+        await handler.flushPublication(topic)
+        expect(client.publish).toHaveBeenLastCalledWith(
+            topic,
+            'online',
+            { retain: true, qos: 1 },
+            expect.any(Function),
+        )
+        jest.advanceTimersByTime(handler.panelTrafficTimeoutMs)
+        await handler.flushPublication(topic)
+        expect(client.publish).toHaveBeenLastCalledWith(
+            topic,
+            'offline',
+            { retain: true, qos: 1 },
+            expect.any(Function),
+        )
+        expect(handler.isConnected()).toBe(true)
+    })
+    it('stays offline after transport failure and broker reconnect without new panel traffic', async () => {
+        await start()
+        handler.markPanelTraffic()
+        handler.markPanelUnavailable()
+        client.emit('offline')
+        client.emit('connect')
+        const topic = `${config.Connection.mqttConfig.publishTopic}/status`
+        await handler.flushPublication(topic)
+        expect(client.publish).toHaveBeenLastCalledWith(
+            topic,
+            'offline',
+            { retain: true, qos: 1 },
+            expect.any(Function),
+        )
+    })
+})

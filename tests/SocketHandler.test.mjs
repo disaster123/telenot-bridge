@@ -482,14 +482,17 @@ describe('SocketHandler', () => {
 
     it('F03 ignores malformed frames and ACKs fragmented, concatenated valid unknown frames', async () => {
         const frame = completeFrame('68030368998877')
+        mockTelenot.mqttHandler.markPanelTraffic = jest.fn()
         const bad = Buffer.from(frame)
         bad[bad.length - 2] ^= 1
         await socketHandler.handleData(
             Buffer.concat([Buffer.from([0, 104, 255, 255, 104]), bad, frame.subarray(0, 5)]),
         )
         expect(mockSocketManager.sendData).not.toHaveBeenCalled()
+        expect(mockTelenot.mqttHandler.markPanelTraffic).not.toHaveBeenCalled()
         await socketHandler.handleData(Buffer.concat([frame.subarray(5), frame]))
         expect(mockSocketManager.sendData).toHaveBeenCalledTimes(2)
+        expect(mockTelenot.mqttHandler.markPanelTraffic).toHaveBeenCalledTimes(2)
         expect(await socketHandler.parseData('invalid', bad)).toBeNull()
     })
 
