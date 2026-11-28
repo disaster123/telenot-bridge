@@ -1,11 +1,12 @@
 import { eachBit } from './Protocol.mjs'
 
 export default class AddressStateStore {
-    constructor({ changed = () => {}, diagnose = () => {}, now = Date.now, freshnessMs = 60000 } = {}) {
+    constructor({ changed = () => {}, diagnose = () => {}, now = Date.now, freshnessMs = 60000, observedBlock = () => {} } = {}) {
         this.changed = changed
         this.diagnose = diagnose
         this.now = now
         this.freshnessMs = freshnessMs
+        this.observedBlock = observedBlock
         this.generation = 0
         this.values = new Map()
         this.timer = null
@@ -35,10 +36,12 @@ export default class AddressStateStore {
                 continue
             }
             const observedAt = this.now()
+            let covered = 0
             eachBit(block, (address, rawBit) => {
                 if (block.ext === 2 && (address < 0x500 || address >= 0x780)) {
                     return
                 }
+                covered++
                 const key = `${block.ext}:${address}`
                 const previous = this.values.get(key)
                 this.values.set(key, { rawBit, observedAt, valid: true, generation: this.generation })
@@ -46,6 +49,9 @@ export default class AddressStateStore {
                     this.changed(address)
                 }
             })
+            if (covered) {
+                this.observedBlock({ext: block.ext, at: observedAt})
+            }
         }
         this.scheduleExpiry()
     }

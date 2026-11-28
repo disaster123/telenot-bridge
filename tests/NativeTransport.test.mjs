@@ -127,4 +127,115 @@ describe.each(['TCP', 'serial'])('native discovery over %s', transport => {
         await deliver(ACK)
         expect(w.write).toHaveBeenCalledTimes(2)
     })
+    async function seedNaming(deliver) {
+        // Anonymous synthetic inventory, deliberately unrelated to a real panel.
+        p.native.discovery.occupancy.ingest({occupancy: true, device: 0, address: 0x100,
+            ext: 0x71, bits: Buffer.alloc(12, 0)})
+        p.native.discovery.occupancy.ingest({occupancy: true, device: 0, address: 0x500,
+            ext: 0x72, bits: Buffer.from([255])})
+        p.native.discovery.finishOccupancy()
+        await deliver(block(0x100, 1, Buffer.alloc(12, 255)))
+        await deliver(block(0x500, 2, [255]))
+    }
+
+    function anonymousName(address) {
+        return encodeFrame([0x73, 2, 6, 0x0c, 1, address >> 8, address & 255, 0x73, 0, 0, 1, 0x54, 65])
+    }
+
+    it('F23 maintains fresh changing status during a long scan when queries suppress cyclic blocks', async () => {
+        const {w, deliver} = await setup()
+        await seedNaming(deliver)
+        const started = Date.now()
+        let queries = 0
+        let consecutive = 0
+        let sawOn = false
+        let sawOff = false
+        for (let tick = 0; tick < 240 && p.native.discovery.phase !== 'complete'; tick++) {
+            await jest.advanceTimersByTimeAsync(3200)
+            const before = w.write.mock.calls.length
+            await deliver(encodeFrame([0x40, 2]))
+            const response = w.write.mock.calls[before][0]
+            if (response.length === 15) {
+                // Model the observed failure mechanism: query slots return text,
+                // while cyclic input/output blocks require an ACK-only poll slot.
+                expect(consecutive).toBe(0)
+                consecutive++
+                queries++
+                await jest.advanceTimersByTimeAsync(100)
+                await deliver(anonymousName((response[9] << 8) | response[10]))
+            } else {
+                consecutive = 0
+                const bits = Buffer.alloc(12, 255)
+                if (tick >= 24 && tick < 60) bits[0] = 254
+                await deliver(block(0x100, 1, bits))
+                await deliver(block(0x500, 2, [255]))
+                if (tick >= 24 && tick < 60) {
+                    expect(p.native.store.get(0x100, 1).state).toBe('ON')
+                    sawOn = true
+                } else if (tick >= 60) {
+                    expect(p.native.store.get(0x100, 1).state).toBe('OFF')
+                    sawOff = true
+                }
+            }
+            expect([...p.native.discovery.points.keys()].every(a => p.native.store.get(a, 1).valid)).toBe(true)
+            expect(jest.getTimerCount()).toBeLessThanOrEqual(6)
+        }
+        await jest.advanceTimersByTimeAsync(1)
+        expect(Date.now() - started).toBeGreaterThan(60000)
+        expect(p.native.discovery.phase).toBe('complete')
+        expect(queries).toBe(96)
+        expect(sawOn && sawOff).toBe(true)
+        expect(p.native.store.freshnessMs).toBe(60000)
+        const logs = p.logger.info.mock.calls.filter(([line]) => line.startsWith('Native traffic:'))
+        expect(logs.length).toBeLessThanOrEqual(Math.ceil((Date.now() - started) / 30000) + 1)
+        expect(logs.some(([line]) => line.includes('input_gap_ms=6500'))).toBe(true)
+        expect(logs.every(([line]) => !line.includes('name=') && !line.includes('state='))).toBe(true)
+        await p.close()
+        expect(jest.getTimerCount()).toBe(0)
+    })
+
+    it('F23 reproduces greedy-slot expiry, safely recovers from fresh blocks, and invalidates on reconnect/restart', async () => {
+        const {w, deliver} = await setup()
+        await seedNaming(deliver)
+        const generation = p.native.store.generation
+        for (let tick = 0; tick < 22; tick++) {
+            await jest.advanceTimersByTimeAsync(3200)
+            // Reproduce the previous policy in the panel model, without changing
+            // production timeouts: every eligible slot is consumed by a query.
+            p.native.coordinator.needsStatusPoll = false
+            const before = w.write.mock.calls.length
+            await deliver(encodeFrame([0x40, 2]))
+            const query = w.write.mock.calls[before][0]
+            expect(query.length).toBe(15)
+            await jest.advanceTimersByTimeAsync(100)
+            await deliver(anonymousName((query[9] << 8) | query[10]))
+        }
+        await jest.advanceTimersByTimeAsync(1)
+        expect(p.native.live).toBe(true)
+        expect(p.native.traffic.inputs.blocks).toBe(1)
+        expect([...p.native.discovery.points.keys()].every(a => !p.native.store.get(a, 1).valid)).toBe(true)
+        expect(p.logger.info.mock.calls.some(([line]) => line.startsWith('Native traffic:') && line.includes('valid=0 points=96'))).toBe(true)
+        p.native.coordinator.needsStatusPoll = true
+        await jest.advanceTimersByTimeAsync(3200)
+        await deliver(encodeFrame([0x40, 2]))
+        expect(w.write).toHaveBeenLastCalledWith(ACK, expect.any(Function))
+        const bits = Buffer.alloc(12, 255)
+        bits[0] = 254
+        await deliver(block(0x100, 1, bits))
+        await deliver(block(0x500, 2, [255]))
+        expect(p.native.store.get(0x100, 1)).toMatchObject({state: 'ON', valid: true, generation})
+        expect([...p.native.discovery.points.keys()].every(a => p.native.store.get(a, 1).valid)).toBe(true)
+        p.socketHandler.resetConnection()
+        expect(p.native.store.generation).toBe(generation + 1)
+        expect(p.native.store.get(0x100, 1).valid).toBe(false)
+        await jest.advanceTimersByTimeAsync(4100)
+        await deliver(encodeFrame([0x40, 2]))
+        expect(w.write).toHaveBeenLastCalledWith(encodeQuery(), expect.any(Function))
+        await deliver(encodeFrame([0x73, 2, 5, 2, 0, 255, 255, 1, 0x53]))
+        expect(p.native.store.generation).toBe(generation + 2)
+        expect(p.native.discovery.points.size).toBe(0)
+        await p.close()
+        expect(jest.getTimerCount()).toBe(0)
+    })
+
 })

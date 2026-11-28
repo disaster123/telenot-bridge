@@ -70,3 +70,14 @@ it('F18 keeps normal ACKs quiet while preserving NAK and embedded error diagnost
     expect(transport.sendData).not.toHaveBeenCalled()
     expect(discovery.nextRequest).not.toHaveBeenCalled()
 })
+
+it('F23 reserves an ACK-only poll after every query without starving bounded discovery', async () => {
+    const transport = {getConnectionStatus: () => true, sendData: jest.fn().mockResolvedValue()}
+    const c = new Coordinator(transport)
+    const d = {nextRequest: jest.fn(() => encodeQuery(7)), advance: jest.fn()}
+    for (let i = 0; i < 8; i++) await c.respond(poll, d)
+    expect(transport.sendData.mock.calls.map(([b]) => b.equals(ACK))).toEqual([false, true, false, true, false, true, false, true])
+    expect(d.nextRequest).toHaveBeenCalledTimes(4)
+    expect(d.advance).toHaveBeenCalledTimes(8)
+    c.close()
+})

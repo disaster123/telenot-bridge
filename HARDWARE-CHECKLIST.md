@@ -86,13 +86,13 @@ For one coverage investigation, restart using the existing deployment with
 directly (with the existing configuration and other environment variables):
 
 ```sh
-LOGLEVEL=debug NATIVE_DISCOVERY=true npm start 2>&1 | rg --line-buffered 'Native (coverage block:|scan:|scan invalidated:)'
+LOGLEVEL=debug NATIVE_DISCOVERY=true npm start 2>&1 | rg --line-buffered 'Native (coverage block:|scan:|scan invalidated:|traffic:)'
 ```
 
 To extract existing log files, use the source logger's `src/logs/combined.log`:
 
 ```sh
-rg 'Native (coverage block:|scan:|scan invalidated:)' src/logs/combined.log
+rg 'Native (coverage block:|scan:|scan invalidated:|traffic:)' src/logs/combined.log
 rg 'Native discovery: (nak|panel-error|unsupported-|inconsistent-|overlapping-|ambiguous-|unmatched-)' src/logs/combined.log
 ```
 
@@ -100,7 +100,7 @@ For the sample Compose service, set `LOGLEVEL=debug` in its actual environment,
 recreate the service using the existing deployment procedure, then filter:
 
 ```sh
-docker compose logs --no-color telenot | rg 'Native (coverage block:|scan:|scan invalidated:)'
+docker compose logs --no-color telenot | rg 'Native (coverage block:|scan:|scan invalidated:|traffic:)'
 ```
 
 Confirm the deployment passes `NATIVE_DISCOVERY` through to the container (or has
@@ -120,3 +120,23 @@ panel/firmware evidence of complete extent is still required to change the gate.
 Report pass/fail/pending for the checks, anonymized symptoms, bridge commit and
 sanitized diagnostics. Mark unavailable hardware scenarios pending rather than
 claiming verification. Do not export/commit the panel's names or captured telegrams.
+
+
+## Pending F21–F23 retest additions
+
+- [ ] Keep static management enabled and verify recognized native responses no
+  longer produce legacy raw INVALID/Unknown Message Type logs, while genuine
+  malformed/unknown record diagnostics remain visible.
+- [ ] Compare `Native traffic:` input/output ages and maximum gaps with the existing
+  configured freshness deadline throughout naming. Expect regular ACK-only poll
+  opportunities between queries, actual accepted regular blocks and valid state
+  updates during the scan. A reserved poll alone must not mark stale state valid.
+- [ ] Physically change and restore an input during naming and compare JSON/scalars.
+  Repeat MQTT reconnect and transport/panel restart checks during naming. Confirm
+  safe unknown/invalid states on missing coverage and fresh recovery afterwards.
+- [ ] Compare count-only `name_errors`, `unattributed_errors` and `name_timeouts` at
+  scan completion. Bare 0x11 errors must not be guessed into an address; a name
+  correlation timeout may coexist with explicit unaddressed panel errors. Keep
+  occupied points and independently valid OFF/ON state regardless of name result.
+
+These follow-up hardware checks have not been performed by the implementation agent.

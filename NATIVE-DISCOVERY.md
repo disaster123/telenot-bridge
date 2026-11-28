@@ -340,3 +340,59 @@ The pending query retains its bounded retry and may later end in `timeout`; thos
 are unanswered/correlation timeouts, not a claim that no explicit error was seen.
 Late, aborted, ACK-embedded, mismatched and mixed spontaneous/unknown error frames
 cannot resolve another request. No additional retry of a control is introduced.
+
+## F23 regular traffic during discovery
+
+The Node freshness mechanism is per-address: only accepted 0x24 extension 01/02
+blocks refresh an address timestamp, and the existing 60000 ms default expires it.
+Names, occupancy, ACKs and other frames keep link liveness active but never refresh
+those timestamps. Native state observation happens before legacy classification,
+so the old legacy INVALID logs alone cannot explain native state expiry. A long
+scan can therefore be live while every point becomes invalid if regular blocks
+stop arriving (or arrive in an unsupported namespace). Later regular blocks restore
+validity event by event without another scan.
+
+The pinned Rust reference has the same separation: `Core::apply_block_status`
+updates `sensor_seen` only for cyclic status, while `on_tick` expires configured
+sensors against its shorter `SERIAL_DEADLINE_MS` (three observed 3 s polls).
+`note_alive` on other frames is not sensor freshness. `Runtime::feed/advance_scan`
+can replace each ready SEND_NORM with another query; it has no explicit reservation
+for a regular poll between fast replies. Its comment estimates roughly 6.5 seconds
+per queried address, not a guaranteed response deadline or a guarantee of fresh
+state throughout a scan. Node does not copy its implicit scheduling assumptions.
+
+An event-driven panel model reproduces the failure: when each query slot returns
+text and withholds cyclic blocks, the old greedy selection keeps the link live but
+all seeded states expire at the unchanged freshness deadline. That is consistent
+with an all-invalid scan completion followed by later valid exports. It does not
+prove why this particular panel withheld/did not deliver accepted regular blocks;
+the new cadence diagnostics are needed to distinguish that from namespace or
+coverage gaps on hardware.
+
+The transmit coordinator now reserves the next genuine SEND_NORM as ACK-only after
+every discovery query. A status-frame ACK is not a substitute for this reserved
+poll. Timeouts and acquisition progress still advance on these polls without
+transmitting another query. With healthy polls, bounded replies/retries and no
+unbounded stream of controls, neither side can monopolize the available slots:
+ready discovery uses at most alternate polls and regular traffic always receives
+an opportunity. Controls retain their existing immediate send, arbitration and
+no-additional-retry semantics. No status query, extra wire timer, longer freshness
+timeout, occupancy-derived state or stale-valid override is introduced. The panel
+must actually return fresh cyclic blocks; a missing stream still expires safely.
+
+`Native traffic:` is a count-only info diagnostic, at most once per 30 seconds per
+generation, including a single trailing update for changes inside the interval.
+It reports input/output accepted regular-block counts, last ages, most recent and
+maximum gaps, selected ACK/query poll counts, and valid/total point counts. It has
+no names, addresses or bit values. Generation changes reset these counters. The
+bounded diagnostic timer performs no panel I/O and is cleared on reset/shutdown.
+No MQTT topic/field contract is changed by these diagnostics.
+
+Anonymous TCP and serial panel-model tests run long naming scans with a 3.2 s poll
+and 100 ms synthetic reply delay, withholding status in query slots and returning
+it in ACK-only slots. They cover state changes during naming, reproduced expiry
+under the former selection policy, genuine fresh recovery, restart/disconnect,
+bounded progression, diagnostics rate limiting and no timer leaks. Real panel
+cadence, reserved-slot effectiveness and total scan time remain pending hardware
+checks. Reserving regular slots can lengthen naming; protecting truthful state
+validity takes precedence over maximizing query throughput.

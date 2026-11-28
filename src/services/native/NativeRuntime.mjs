@@ -15,6 +15,7 @@ export default class NativeRuntime {
         this.liveTimer = null
         this.diagnostics = new Set()
         this.progressKey = null
+        this.resetTraffic()
         const diagnose = message => {
             // A fixed diagnostic vocabulary is logged once per generation.
             if (!this.diagnostics.has(message) && this.diagnostics.size < 64) {
@@ -28,10 +29,22 @@ export default class NativeRuntime {
             // Correlate headers with MQTT/progress, not the private request epoch.
             service.logger.debug(`Native coverage block: generation=${this.store.generation} attempt=${block.attempt} device=${addressHex(block.device).slice(2)} ext=${addressHex(block.ext).slice(2)} base=${addressHex(block.base)} bytes=${block.bytes} end=${addressHex(block.end)} accepted=${block.accepted}`)
         }})
-        this.store = new AddressStateStore({changed, diagnose, freshnessMs})
+        this.store = new AddressStateStore({changed, diagnose, freshnessMs, observedBlock: block => {
+            const series = block.ext === 1 ? this.traffic.inputs : this.traffic.outputs
+            if (series.lastAt !== null) {
+                series.gapMs = block.at - series.lastAt
+                series.maxGapMs = Math.max(series.maxGapMs, series.gapMs)
+            }
+            series.blocks++
+            series.lastAt = block.at
+        }})
         this.publisher = new NativePublisher(service.mqttHandler, config.Connection.mqttConfig.publishTopic, {diagnose})
         this.coordinator = new TransmitCoordinator(service.socketManager, {diagnose,
-            onControl: () => this.discovery.preempt(Date.now())})
+            onControl: () => this.discovery.preempt(Date.now()),
+            onPoll: ({query}) => {
+                this.traffic[query ? 'queryPolls' : 'ackPolls']++
+                this.schedule()
+            }})
         this.usesNativeAlarm = Object.keys(service.stateManager.alarmStateTopics()).length === 0
         this.legacyConfigured = Object.values(config.Telenot ?? {}).some(c => c?.positions?.length)
     }
@@ -69,9 +82,51 @@ export default class NativeRuntime {
                 this.publisher.snapshot(this.discovery, this.store, this.live)
                 this.publishAlarm()
                 this.logProgress()
+                this.logTraffic()
             }
         }, 0)
         this.updateTimer.unref?.()
+    }
+
+    resetTraffic() {
+        clearTimeout(this.trafficTimer)
+        this.trafficTimer = null
+        this.lastTrafficAt = -Infinity
+        this.lastTrafficSignature = null
+        const series = () => ({blocks: 0, lastAt: null, gapMs: null, maxGapMs: 0})
+        this.traffic = {inputs: series(), outputs: series(), ackPolls: 0, queryPolls: 0}
+    }
+
+    logTraffic(force = false) {
+        if (this.closed) {
+            return
+        }
+        const now = Date.now()
+        const points = [...this.discovery.points.values()]
+        const valid = points.filter(point => point.kind !== 'unsupported_overlap' &&
+            this.store.get(point.address, point.ext === 0x71 ? 1 : 2).valid).length
+        const {inputs, outputs, ackPolls, queryPolls} = this.traffic
+        const signature = `${this.store.generation}:${this.live}:${this.discovery.phase}:${inputs.blocks}:${outputs.blocks}:${ackPolls}:${queryPolls}:${valid}:${points.length}`
+        if (signature === this.lastTrafficSignature) {
+            return
+        }
+        if (!force && now - this.lastTrafficAt < 30000) {
+            if (!this.trafficTimer) {
+                // One trailing diagnostic timer, never a wire polling timer.
+                this.trafficTimer = setTimeout(() => {
+                    this.trafficTimer = null
+                    this.logTraffic(true)
+                }, 30000 - (now - this.lastTrafficAt))
+                this.trafficTimer.unref?.()
+            }
+            return
+        }
+        clearTimeout(this.trafficTimer)
+        this.trafficTimer = null
+        this.lastTrafficAt = now
+        this.lastTrafficSignature = signature
+        const age = series => series.lastAt === null ? 'unknown' : now - series.lastAt
+        this.service.logger.info(`Native traffic: generation=${this.store.generation} phase=${this.discovery.phase} input_blocks=${inputs.blocks} output_blocks=${outputs.blocks} input_age_ms=${age(inputs)} output_age_ms=${age(outputs)} input_gap_ms=${inputs.gapMs ?? 'unknown'} output_gap_ms=${outputs.gapMs ?? 'unknown'} max_input_gap_ms=${inputs.maxGapMs} max_output_gap_ms=${outputs.maxGapMs} ack_polls=${ackPolls} query_polls=${queryPolls} valid=${valid} points=${points.length}`)
     }
 
     logProgress() {
@@ -119,6 +174,7 @@ export default class NativeRuntime {
         clearTimeout(this.liveTimer)
         this.liveTimer = null
         this.diagnostics.clear()
+        this.resetTraffic()
         this.coordinator.reset()
         this.discovery.reset()
         // Without a protocol transaction ID, a quiet window also rejects common
@@ -138,6 +194,7 @@ export default class NativeRuntime {
         this.closed = true
         clearTimeout(this.updateTimer)
         clearTimeout(this.liveTimer)
+        clearTimeout(this.trafficTimer)
         this.coordinator.close()
         this.store.close()
         this.publisher.close()

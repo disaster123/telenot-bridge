@@ -33,7 +33,7 @@ export default class Discovery {
         this.changed()
     }
 
-    nextRequest(now) {
+    advance(now) {
         if (this.pending && now >= this.pending.deadline) {
             const expired = this.pending
             this.pending = null
@@ -48,6 +48,14 @@ export default class Discovery {
             // Bounded backoff is driven by genuine polls, never a wire polling timer.
             this.notBefore = now + 250
         }
+        if (!this.pending && this.phase === 'names' && !this.names.length) {
+            this.phase = 'complete'
+            this.changed()
+        }
+    }
+
+    nextRequest(now) {
+        this.advance(now)
         if (this.pending || now < this.notBefore || this.phase === 'complete') {
             return null
         }
