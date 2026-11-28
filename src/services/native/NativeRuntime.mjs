@@ -14,6 +14,7 @@ export default class NativeRuntime {
         this.updateTimer = null
         this.liveTimer = null
         this.diagnostics = new Set()
+        this.progressKey = null
         const diagnose = message => {
             // A fixed diagnostic vocabulary is logged once per generation.
             if (!this.diagnostics.has(message) && this.diagnostics.size < 64) {
@@ -66,9 +67,27 @@ export default class NativeRuntime {
             if (!this.closed) {
                 this.publisher.snapshot(this.discovery, this.store, this.live)
                 this.publishAlarm()
+                this.logProgress()
             }
         }, 0)
         this.updateTimer.unref?.()
+    }
+
+    logProgress() {
+        const phase = this.live ? this.discovery.phase : 'waiting'
+        const key = `${this.store.generation}:${phase}`
+        if (this.progressKey === key) {
+            return
+        }
+        this.progressKey = key
+        const points = [...this.discovery.points.values()]
+        const count = status => points.filter(point => point.nameStatus === status).length
+        const valid = points.filter(point => point.kind !== 'unsupported_overlap' &&
+            this.store.get(point.address, point.ext === 0x71 ? 1 : 2).valid).length
+        const coverage = this.discovery.occupancy.summary()
+        // One summary per phase/generation, with counts only; never panel names
+        // or individual state values in the shareable progress diagnostics.
+        this.service.logger.info(`Native scan: generation=${this.store.generation} phase=${phase} attempts=${this.discovery.attempts} points=${points.length} known=${count('known')} blank=${count('blank')} timeout=${count('timeout')} valid=${valid} inputs=${coverage.inputs} outputs=${coverage.outputs} authoritative=${coverage.authoritative}`)
     }
 
     publishAlarm() {

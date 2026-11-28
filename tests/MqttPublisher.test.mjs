@@ -43,7 +43,8 @@ describe('MqttPublisher', () => {
                 { retain: true, qos: 0 },
                 expect.any(Function),
             )
-            expect(mockLogger.info).toHaveBeenCalledWith('Successfully published to test/topic')
+            expect(mockLogger.debug).toHaveBeenCalledWith('Successfully published to test/topic')
+            expect(mockLogger.info).not.toHaveBeenCalled()
         })
 
         it('should log and reject if not connected', async () => {

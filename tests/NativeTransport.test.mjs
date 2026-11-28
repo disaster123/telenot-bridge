@@ -90,12 +90,20 @@ describe.each(['TCP', 'serial'])('native discovery over %s', transport => {
         await jest.advanceTimersByTimeAsync(250)
         await deliver(poll)
         expect(p.native.discovery.phase).toBe('complete')
+        await jest.advanceTimersByTimeAsync(1)
+        const summaries = () => p.logger.info.mock.calls.filter(([line]) => line.startsWith('Native scan:'))
+        expect(summaries().at(-1)[0]).toContain('phase=complete')
+        expect(summaries().at(-1)[0]).toContain('points=1 known=1 blank=0 timeout=0 valid=1')
+        expect(summaries().every(([line]) => !line.includes('MA-MG08'))).toBe(true)
+        const summaryCount = summaries().length
         const point = mqtt.queuePublish.mock.calls.filter(([t]) => t.endsWith('/points/0007/state')).at(-1)
         expect(JSON.parse(point[1])).toMatchObject({name: 'MA-MG08', state: 'OFF', valid: true})
         const requests = w.write.mock.calls.filter(([b]) => b.length === 15).length
         await deliver(Buffer.concat([poll, block(0, 1, [255]), poll]))
         expect(w.write.mock.calls.filter(([b]) => b.length === 15)).toHaveLength(requests)
         expect(w.write).toHaveBeenLastCalledWith(ACK, expect.any(Function))
+        await jest.advanceTimersByTimeAsync(1)
+        expect(summaries()).toHaveLength(summaryCount)
         await p.close()
         const count = w.write.mock.calls.length
         w.emit('data', poll)

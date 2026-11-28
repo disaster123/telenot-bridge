@@ -283,3 +283,14 @@ Normal confirmation ACKs are routine traffic and produce no warning. NAKs,
 unsupported control functions and embedded 0x11 errors still use native warning
 diagnostics. Error diagnostics contain only the error code and device byte; they
 do not resolve an ambiguous query/control transaction or change retry behavior.
+
+## F19 publication log levels
+
+Individual successful MQTT publications (including legacy publication helpers and
+per-entity HA publication detail) log at `debug`. Genuine publication errors remain
+errors. Connection changes, controls, HA batch summaries and native scan phase
+summaries remain at `info`. `Native scan:` logs once per phase/generation with
+attempts, point/name/validity counts and accepted coverage counts; it does not
+include panel names or per-point state values. Normal cyclic traffic does not
+repeat an unchanged phase summary. `Native scan invalidated:` records restart,
+transport or liveness invalidation reasons.

@@ -72,7 +72,7 @@ class MqttPublisher {
                     }
                     reject(err)
                 } else {
-                    this.logger.info(`Successfully published to ${topic}`)
+                    this.logger.debug(`Successfully published to ${topic}`)
                     resolve()
                 }
             }

@@ -209,7 +209,7 @@ describe('SocketHandler', () => {
                 'test message',
                 { retain: true },
             )
-            expect(mockLogger.info).toHaveBeenCalledWith("Published 'test message' to test/topic")
+            expect(mockLogger.debug).toHaveBeenCalledWith("Published 'test message' to test/topic")
         })
 
         it('should handle publish failure and log error', async () => {

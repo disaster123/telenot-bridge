@@ -85,7 +85,8 @@ describe('StateManager', () => {
             await stateManager.handleStateChange(byteMap, contentName, contentConfig)
 
             expect(mockMqttHandler.publish).toHaveBeenCalledTimes(2)
-            expect(mockLogger.info).toHaveBeenCalledTimes(2)
+            expect(mockLogger.debug).toHaveBeenCalledTimes(2)
+            expect(mockLogger.info).not.toHaveBeenCalled()
         })
 
         it('should detect and publish state changes', async () => {
@@ -211,7 +212,7 @@ describe('StateManager', () => {
             })
             expect(parsedPayload.last_triggered).toEqual(expect.any(String))
             expect(options).toEqual({ retain: true })
-            expect(mockLogger.info).toHaveBeenCalledWith(
+            expect(mockLogger.debug).toHaveBeenCalledWith(
                 expect.stringContaining('Published state change:'),
             )
             expect(stateManager.lastPublishedStates.get('test/topic/1')).toBe('ON')
@@ -240,7 +241,7 @@ describe('StateManager', () => {
     })
 
     describe('publishAlarmState', () => {
-        it('should publish the correct alarm state and log info', async () => {
+        it('should publish the correct alarm state and log debug', async () => {
             jest.spyOn(stateManager, 'determineAlarmState').mockReturnValue('armed_home')
 
             await stateManager.publishAlarmState()
@@ -250,7 +251,7 @@ describe('StateManager', () => {
                 'armed_home',
                 { retain: true },
             )
-            expect(mockLogger.info).toHaveBeenCalledWith(
+            expect(mockLogger.debug).toHaveBeenCalledWith(
                 `\x1b[33mPublishing state: armed_home to ${config.Connection.mqttConfig.stateTopic}\x1b[0m`,
             )
         })
@@ -262,7 +263,7 @@ describe('StateManager', () => {
 
             await expect(stateManager.publishAlarmState()).rejects.toThrow(error)
 
-            expect(mockLogger.info).toHaveBeenCalledWith(
+            expect(mockLogger.debug).toHaveBeenCalledWith(
                 `\x1b[33mPublishing state: disarmed to ${config.Connection.mqttConfig.stateTopic}\x1b[0m`,
             )
         })
@@ -363,7 +364,7 @@ describe('StateManager', () => {
             await stateManager.processStateChanges(newValue, oldValue, byteIndex, positions)
 
             expect(mockMqttHandler.publish).toHaveBeenCalledTimes(1)
-            expect(mockLogger.info).toHaveBeenCalledWith(
+            expect(mockLogger.debug).toHaveBeenCalledWith(
                 expect.stringContaining('Published state change:'),
             )
         })
@@ -393,7 +394,7 @@ describe('StateManager', () => {
                 ),
                 { retain: true },
             )
-            expect(mockLogger.info).toHaveBeenCalledWith(
+            expect(mockLogger.debug).toHaveBeenCalledWith(
                 expect.stringContaining('Published state change:'),
             )
         })
@@ -402,7 +403,7 @@ describe('StateManager', () => {
 
 describe('F05 unchanged observation retry', () => {
     it('does not discard a failed state or mark stale callbacks as current', async () => {
-        const logger = { info: jest.fn(), error: jest.fn() }
+        const logger = { info: jest.fn(), debug: jest.fn(), error: jest.fn() }
         const mqtt = {
             publish: jest.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValue(),
         }
@@ -419,7 +420,7 @@ describe('F05 unchanged observation retry', () => {
 describe('F07 authoritative alarm state', () => {
     it('publishes nothing at startup, uses configured roles and keeps direct system state', async () => {
         const mqtt = { publish: jest.fn().mockResolvedValue() }
-        const manager = new StateManager({ info: jest.fn() }, mqtt)
+        const manager = new StateManager({ info: jest.fn(), debug: jest.fn() }, mqtt)
         manager.config = {
             Connection: { mqttConfig: { stateTopic: 'state' } },
             Telenot: {
@@ -458,7 +459,7 @@ it('F09 serializes snapshots, coalesces newer data, and cannot finish with stale
             )
             .mockResolvedValue(),
     }
-    const manager = new StateManager({ info: jest.fn(), error: jest.fn() }, mqtt)
+    const manager = new StateManager({ info: jest.fn(), debug: jest.fn(), error: jest.fn() }, mqtt)
     const content = { positions: [{ name: 'sensor', topic: 'sensor', hex: '00' }] }
     const first = manager.handleStateChange(new Map([[0, 1]]), 'test', content)
     for (let i = 0; i < 1000; i++) manager.handleStateChange(new Map([[0, 0]]), 'test', content)

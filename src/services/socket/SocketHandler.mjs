@@ -195,7 +195,7 @@ class SocketHandler {
                 topic,
                 message,
                 { retain: true },
-                () => this.logger.info(`Published '${message}' to ${topic}`),
+                () => this.logger.debug(`Published '${message}' to ${topic}`),
                 (error) => this.logger.error(`Failed to publish to ${topic}: ${error}`),
             )
             return Promise.resolve()
@@ -203,7 +203,7 @@ class SocketHandler {
         return this.publications.add(topic, () =>
             this.telenot.mqttHandler
                 .publish(topic, message, { retain: true })
-                .then(() => this.logger.info(`Published '${message}' to ${topic}`))
+                .then(() => this.logger.debug(`Published '${message}' to ${topic}`))
                 .catch((error) => this.logger.error(`Failed to publish to ${topic}: ${error}`)),
         )
     }

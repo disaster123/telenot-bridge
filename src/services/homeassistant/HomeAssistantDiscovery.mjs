@@ -109,7 +109,7 @@ class HomeAssistantDiscovery {
                     const entityId = this.generateEntityId(sensor)
                     const discoveryTopic = `${this.discoveryPrefix}/binary_sensor/telenot/${entityId}/config`
 
-                    this.logger.info(
+                    this.logger.debug(
                         `  └─ Publishing entity: "${sensor.name_ha}" (${sensor.type}) for location "${location}"`,
                     )
                     this.logger.debug(`     ├─ Entity ID: ${entityId}`)

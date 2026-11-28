@@ -199,7 +199,7 @@ class StateManager {
                     .map((line) => `\x1b[33m${line}\x1b[0m`)
                     .join('\n')
 
-                this.logger.info(
+                this.logger.debug(
                     `\x1b[36mPublished state change:\x1b[0m\n` +
                         `\x1b[36mTopic:\x1b[0m \x1b[35m${position.topic}\x1b[0m\n` +
                         `\x1b[36mPayload:\x1b[0m\n${formattedPayload}`,
@@ -268,7 +268,7 @@ class StateManager {
             return
         }
 
-        this.logger.info(`\x1b[33mPublishing state: ${currentState} to ${stateTopic}\x1b[0m`)
+        this.logger.debug(`\x1b[33mPublishing state: ${currentState} to ${stateTopic}\x1b[0m`)
         await this.mqttHandler.publish(stateTopic, currentState, {
             retain: true,
         })
