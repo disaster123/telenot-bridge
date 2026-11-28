@@ -311,3 +311,32 @@ Cyclic input/output records still reach configured legacy mappings, including wh
 they follow native responses or unknown records in the same frame. Split cyclic
 blocks translate only covered bytes into the existing static offsets. Standalone
 legacy mode, sensor definitions, payloads and control topics are unchanged.
+
+## F22 explicit panel errors versus unanswered name queries
+
+The pinned reference `record.rs::FehlerCode` calls 0x19 `NichtBelegt` (not occupied)
+and 0x18 `FunktionNichtMoeglich` (function not possible). Its helper groups both as
+`is_not_occupied`, and complex runtime advances a name request on either bare error.
+That convenience is not proof that an occupied point disappeared, nor proof of
+which query produced an unaddressed error. The core separately handles delayed
+command errors (documented on hiplex) for two poll cycles after acknowledgment.
+Do not infer a sensor's absence or a broken state value from a name-query error.
+
+Node now counts explicit unaddressed panel errors separately from terminal name
+query timeouts. `Native scan:` summaries add `name_errors`, `unattributed_errors`
+and `name_timeouts`. An error is attributed only to a live, non-aborted, exclusive
+pending text request when the same clean data frame also contains exactly one
+matching address/extension/device area record or matching text-query echo. An
+attributed negative reply ends that request with additive `nameStatus: "error"`
+(and numeric JSON `nameErrorCode`); scalar `name_status=error` uses existing topics.
+It never deletes the occupied point or changes cyclic-state validity. No extra
+scalar fields or topics are introduced.
+
+A bare 0x11 carries only device and code. Even an otherwise exclusive pending slot
+cannot distinguish a late reply to a preceding query/control, so Node deliberately
+does not assign bare errors to addresses. They produce count-only diagnostics such
+as `unattributed-panel-error code=19 meaning=NichtBelegt context=pending-text`.
+The pending query retains its bounded retry and may later end in `timeout`; those
+are unanswered/correlation timeouts, not a claim that no explicit error was seen.
+Late, aborted, ACK-embedded, mismatched and mixed spontaneous/unknown error frames
+cannot resolve another request. No additional retry of a control is introduced.

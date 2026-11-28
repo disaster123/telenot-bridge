@@ -1,4 +1,4 @@
-import { encodeQuery } from './Protocol.mjs'
+import { encodeQuery, addressHex } from './Protocol.mjs'
 import Occupancy from './Occupancy.mjs'
 
 export default class Discovery {
@@ -19,6 +19,7 @@ export default class Discovery {
         this.notBefore = 0
         this.names = []
         this.nameAttempts = new Map()
+        this.errorCounts = { correlated: 0, unattributed: 0, timeouts: 0 }
         this.changed()
     }
 
@@ -40,6 +41,7 @@ export default class Discovery {
                 this.finishOccupancy()
             } else if (expired.kind === 'text' && this.nameAttempts.get(expired.address) >= 2) {
                 this.points.get(expired.address).nameStatus = 'timeout'
+                this.errorCounts.timeouts++
                 this.names.shift()
                 this.changed()
             }
@@ -74,7 +76,45 @@ export default class Discovery {
         return encodeQuery(address)
     }
 
+    ingestErrors(packet, now) {
+        const errors = packet.records.filter(record => record.kind === 'error')
+        if (!errors.length) {
+            return false
+        }
+        const pending = this.pending
+        const exclusive = packet.kind === 'data' && pending?.kind === 'text' &&
+            pending.generation === this.generation && !pending.aborted && now < pending.deadline
+        const anchors = packet.records.filter(record => ['area', 'query'].includes(record.kind))
+        const anchor = anchors[0]
+        const clean = packet.records.every(record => ['area', 'query', 'error', 'time', 'ident'].includes(record.kind))
+        const matched = exclusive && clean && anchors.length === 1 && errors.length === 1 &&
+            anchor.address === pending.address && anchor.ext === pending.ext && errors[0].device === pending.device &&
+            (anchor.kind === 'area' ? [0, 1].includes(anchor.device) : anchor.device === pending.device && anchor.queryType === 0x0c)
+        if (matched) {
+            // A matching address anchor is required even in an exclusive slot.
+            // Bare errors have no identity and may be delayed control rejections.
+            const point = this.points.get(pending.address)
+            point.nameStatus = 'error'
+            point.nameErrorCode = errors[0].code
+            this.errorCounts.correlated++
+            this.pending = null
+            this.names.shift()
+            this.notBefore = now + 250
+            this.changed()
+            return true
+        }
+        for (const error of errors) {
+            this.errorCounts.unattributed++
+            const meaning = error.code === 0x19 ? 'NichtBelegt' : error.code === 0x18 ? 'FunktionNichtMoeglich' : 'unknown'
+            this.diagnose(`unattributed-panel-error code=${addressHex(error.code).slice(2)} meaning=${meaning} context=${exclusive ? 'pending-text' : 'nonexclusive'}`)
+        }
+        return true
+    }
+
     ingest(packet, now = 0) {
+        if (this.ingestErrors(packet, now)) {
+            return
+        }
         if (packet.kind !== 'data' || this.pending?.generation !== this.generation || this.pending.aborted || now >= this.pending.deadline) {
             return
         }
@@ -90,9 +130,7 @@ export default class Discovery {
             }
             return
         }
-        // An error has no address/query identity. Never let a late command error
-        // resolve a text request. Occupancy remains authoritative for that point.
-        if (packet.records.some(r => r.kind === 'error' || r.kind === 'message')) {
+        if (packet.records.some(r => r.kind === 'message')) {
             this.diagnose('ambiguous-discovery-response')
             return
         }

@@ -88,7 +88,7 @@ export default class NativeRuntime {
         const coverage = this.discovery.occupancy.summary()
         // One summary per phase/generation, with counts only; never panel names
         // or individual state values in the shareable progress diagnostics.
-        this.service.logger.info(`Native scan: generation=${this.store.generation} phase=${phase} attempts=${this.discovery.attempts} points=${points.length} known=${count('known')} blank=${count('blank')} timeout=${count('timeout')} valid=${valid} inputs=${coverage.inputs} outputs=${coverage.outputs} authoritative=${coverage.authoritative}`)
+        this.service.logger.info(`Native scan: generation=${this.store.generation} phase=${phase} attempts=${this.discovery.attempts} points=${points.length} known=${count('known')} blank=${count('blank')} timeout=${count('timeout')} valid=${valid} inputs=${coverage.inputs} outputs=${coverage.outputs} authoritative=${coverage.authoritative} name_errors=${count('error')} unattributed_errors=${this.discovery.errorCounts.unattributed} name_timeouts=${this.discovery.errorCounts.timeouts}`)
     }
 
     publishAlarm() {

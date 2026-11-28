@@ -384,11 +384,15 @@ class SocketHandler {
         // Route per record: a native response must neither fall through to raw
         // legacy INVALID logging nor hide cyclic status in the same frame.
         const legacy = this.telenot.native.legacyConfigured
+        for (const record of packet.records.filter(record => record.kind === 'unknown')) {
+            this.logger.warn(`Unknown native record: type=${addressHex(record.type).slice(2)} bytes=${record.raw.length}`)
+        }
+        if (packet.kind !== 'data') {
+            return
+        }
         for (let index = 0; index < packet.records.length; index++) {
             const record = packet.records[index]
-            if (record.kind === 'unknown') {
-                this.logger.warn(`Unknown native record: type=${addressHex(record.type).slice(2)} bytes=${record.raw.length}`)
-            } else if (record.kind === 'block') {
+            if (record.kind === 'block') {
                 if (record.occupancy) {
                     continue
                 }
