@@ -1,6 +1,7 @@
 import { jest, describe, it, expect, beforeEach, afterEach } from '@jest/globals'
 import SocketHandler from '../src/services/socket/SocketHandler.mjs'
 import config from '../src/config/config.mjs'
+import { completeFrame } from './helpers/frames.mjs'
 
 describe('SocketHandler', () => {
     let mockLogger, mockTelenot, mockSocketManager, mockVirtualStateHandler, socketHandler
@@ -232,7 +233,10 @@ describe('SocketHandler', () => {
         })
 
         it('F08 publishes ordinary internal arming without an instance config', async () => {
-            await socketHandler.parseData('682c2c68730205020005310162', Buffer.alloc(0))
+            await socketHandler.parseData(
+                '682c2c68730205020005310162',
+                completeFrame('682c2c68730205020005310162'),
+            )
             expect(mockTelenot.mqttHandler.publish).toHaveBeenCalledWith(
                 config.Connection.mqttConfig.stateTopic,
                 'armed_home',
@@ -243,7 +247,7 @@ describe('SocketHandler', () => {
         it('should handle SYS_INT_ARMED with virtual night mode', async () => {
             mockVirtualStateHandler.mapToExternalState.mockReturnValue('armed_night')
             const hexStr = '682c2c68730205020005310162'
-            const hexData = Buffer.from(hexStr, 'hex')
+            const hexData = completeFrame(hexStr)
 
             await socketHandler.parseData(hexStr, hexData)
 
@@ -262,7 +266,7 @@ describe('SocketHandler', () => {
 
         it('should handle SYS_DISARMED with virtual state reset', async () => {
             const hexStr = '682c2c687302050200053001e1'
-            const hexData = Buffer.from(hexStr, 'hex')
+            const hexData = completeFrame(hexStr)
 
             await socketHandler.parseData(hexStr, hexData)
 
@@ -447,7 +451,7 @@ describe('SocketHandler', () => {
 
         messageTests.forEach(({ type, hex, expectedResponse, publishChecks }) => {
             it(`should handle ${type} message correctly`, async () => {
-                const response = await socketHandler.parseData(hex, Buffer.from(hex, 'hex'))
+                const response = await socketHandler.parseData(hex, completeFrame(hex))
 
                 expect(response).toEqual(expectedResponse)
 
@@ -476,6 +480,19 @@ describe('SocketHandler', () => {
         })
     })
 
+    it('F03 ignores malformed frames and ACKs fragmented, concatenated valid unknown frames', async () => {
+        const frame = completeFrame('68030368998877')
+        const bad = Buffer.from(frame)
+        bad[bad.length - 2] ^= 1
+        await socketHandler.handleData(
+            Buffer.concat([Buffer.from([0, 104, 255, 255, 104]), bad, frame.subarray(0, 5)]),
+        )
+        expect(mockSocketManager.sendData).not.toHaveBeenCalled()
+        await socketHandler.handleData(Buffer.concat([frame.subarray(5), frame]))
+        expect(mockSocketManager.sendData).toHaveBeenCalledTimes(2)
+        expect(await socketHandler.parseData('invalid', bad)).toBeNull()
+    })
+
     describe('handleData', () => {
         it('should handle error when socket is closed', async () => {
             mockSocketManager.getConnectionStatus.mockReturnValue(false)
@@ -500,9 +517,9 @@ describe('SocketHandler', () => {
         describe('Discovery Mode', () => {
             it('should log to discovery when enabled for unknown message', async () => {
                 config.Discover = true
-                const unknownHex = 'unknown'
+                const unknownHex = completeFrame('68030368998877').toString('hex')
 
-                await socketHandler.parseData(unknownHex, Buffer.from(unknownHex))
+                await socketHandler.parseData(unknownHex, Buffer.from(unknownHex, 'hex'))
 
                 expect(mockLogger.discover).toHaveBeenCalledWith('--- Discovery Detection ---')
                 expect(mockLogger.discover).toHaveBeenCalledWith(
@@ -512,9 +529,9 @@ describe('SocketHandler', () => {
 
             it('should log warning when discovery disabled for unknown message', async () => {
                 config.Discover = false
-                const unknownHex = 'unknown'
+                const unknownHex = completeFrame('68030368998877').toString('hex')
 
-                await socketHandler.parseData(unknownHex, Buffer.from(unknownHex))
+                await socketHandler.parseData(unknownHex, Buffer.from(unknownHex, 'hex'))
 
                 expect(mockLogger.discover).not.toHaveBeenCalled()
                 expect(mockLogger.warn).toHaveBeenCalledWith(`Unknown Message Type: ${unknownHex}`)

@@ -1,4 +1,5 @@
 import config from '../../config/config.mjs'
+import FrameDecoder, { isValidFrame } from './FrameDecoder.mjs'
 
 // Confirmation ACK
 const CONF_ACK = Buffer.from('6802026800020216', 'hex')
@@ -64,6 +65,7 @@ class SocketHandler {
             throw new Error('VirtualStateHandler is required')
         }
 
+        this.decoder = new FrameDecoder()
         this.logger = logger
         this.telenot = telenot
         this.socketManager = socketManager
@@ -190,6 +192,7 @@ class SocketHandler {
      * @returns {Buffer|null} Response to send back, or null if no response is needed.
      */
     async parseData(hexStr, hex) {
+        if (!isValidFrame(hex)) return null
         const msgType = this.getMsgType(hexStr)
         this.logger.debug(`Parsed msgType: ${msgType} (${MSG_TYPE_NAME[msgType] || 'UNKNOWN'})`)
 
@@ -358,17 +361,15 @@ class SocketHandler {
             return
         }
 
-        const hexStr = data.toString('hex')
-        this.logger.debug(`Processing hex string: ${hexStr}`)
-
-        try {
-            const sendBack = await this.parseData(hexStr, data)
-            if (sendBack) {
-                this.logger.debug(`Sending response: ${sendBack.toString('hex')}`)
-                await this.socketManager.sendData(sendBack)
+        const frames = []
+        this.decoder.push(data, (frame) => frames.push(frame))
+        for (const frame of frames) {
+            try {
+                const sendBack = await this.parseData(frame.toString('hex'), frame)
+                if (sendBack) await this.socketManager.sendData(sendBack)
+            } catch (error) {
+                this.logger.error(`Error handling data: ${error}`)
             }
-        } catch (error) {
-            this.logger.error(`Error handling data: ${error}`)
         }
     }
 }

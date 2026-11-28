@@ -1,5 +1,4 @@
 import { SerialPort } from 'serialport'
-import { InterByteTimeoutParser } from '@serialport/parser-inter-byte-timeout'
 
 /**
  * Manages serial connections for communication with the Telenot RS232 interface.
@@ -42,7 +41,9 @@ class SerialManager {
 
         this.connectionCallbacks = { onData, onError, onClose }
 
-        if (this.serialPort) return this.serialPort
+        if (this.serialPort) {
+            return this.serialPort
+        }
 
         const serialPort = new SerialPort({
             path,
@@ -53,12 +54,6 @@ class SerialManager {
             autoOpen: true,
         })
 
-        const parser = serialPort.pipe(
-            new InterByteTimeoutParser({
-                interval: 50,
-            }),
-        )
-
         serialPort.on('open', () => {
             this.logger.info(`Connected to serial device at ${path} (${baudRate} baud)`)
             this.isConnected = true
@@ -67,8 +62,7 @@ class SerialManager {
             this.reconnectTimeout = null
         })
 
-        this.parser = parser
-        parser.on('data', (data) => this.connectionCallbacks.onData(data))
+        serialPort.on('data', (data) => this.connectionCallbacks.onData(data))
         serialPort.on('error', (error) => {
             this.isConnected = false
             onError(error)
@@ -89,7 +83,9 @@ class SerialManager {
      * @private
      */
     handleReconnect() {
-        if (this.reconnectTimeout) return
+        if (this.reconnectTimeout) {
+            return
+        }
         this.reconnectAttempts++
         this.logger.info(`Attempting to reconnect serial (${this.reconnectAttempts})...`)
         this.reconnectTimeout = setTimeout(() => {
@@ -102,10 +98,15 @@ class SerialManager {
             // Reuse the port and its listeners; never open competing handles.
             const reopen = () =>
                 port.open((error) => {
-                    if (error) this.handleReconnect()
+                    if (error) {
+                        this.handleReconnect()
+                    }
                 })
-            if (port.isOpen) port.close(reopen)
-            else reopen()
+            if (port.isOpen) {
+                port.close(reopen)
+            } else {
+                reopen()
+            }
         }, this.reconnectInterval)
     }
 

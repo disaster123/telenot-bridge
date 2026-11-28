@@ -12,7 +12,6 @@ jest.unstable_mockModule('@serialport/parser-inter-byte-timeout', () => ({
 }))
 
 const { SerialPort } = await import('serialport')
-const { InterByteTimeoutParser } = await import('@serialport/parser-inter-byte-timeout')
 const { default: SerialManager } = await import('../src/services/serial/SerialManager.mjs')
 
 describe('SerialManager', () => {
@@ -87,9 +86,7 @@ describe('SerialManager', () => {
         })
 
         expect(mockSerialPort.on).toHaveBeenCalledWith('open', expect.any(Function))
-        expect(InterByteTimeoutParser).toHaveBeenCalledWith({ interval: 50 })
-        expect(mockSerialPort.pipe).toHaveBeenCalledWith(expect.any(Object))
-        expect(mockParser.on).toHaveBeenCalledWith('data', expect.any(Function))
+        expect(mockSerialPort.on).toHaveBeenCalledWith('data', expect.any(Function))
         expect(mockSerialPort.on).toHaveBeenCalledWith('error', expect.any(Function))
         expect(mockSerialPort.on).toHaveBeenCalledWith('close', expect.any(Function))
 
