@@ -15,7 +15,7 @@ jest.unstable_mockModule('../src/services/telenot/TelenotService.mjs', () => ({
     default: jest.fn(() => telenot),
 }))
 
-it('F11 signal shutdown closes panel before MQTT and handles repeated signals', async () => {
+it('F11/F14 signal shutdown starts MQTT close before slow panel teardown and handles repeated signals', async () => {
     const on = jest.spyOn(process, 'on').mockImplementation(() => process)
     const exit = jest.spyOn(process, 'exit').mockImplementation(() => {})
     const previousLevel = process.env.LOGLEVEL
@@ -41,8 +41,8 @@ it('F11 signal shutdown closes panel before MQTT and handles repeated signals', 
         await shutdown
         expect(telenot.close).toHaveBeenCalledTimes(1)
         expect(mqtt.close).toHaveBeenCalledTimes(1)
-        expect(telenot.close.mock.invocationCallOrder[0]).toBeLessThan(
-            mqtt.close.mock.invocationCallOrder[0],
+        expect(mqtt.close.mock.invocationCallOrder[0]).toBeLessThan(
+            telenot.close.mock.invocationCallOrder[0],
         )
         expect(exit).toHaveBeenCalledWith(0)
     } finally {

@@ -1,6 +1,6 @@
 import mqtt from 'mqtt'
 import config from '../../config/config.mjs'
-import MqttPublisher from './MqttPublisher.mjs'
+import MqttPublisher, { mqttShutdownError } from './MqttPublisher.mjs'
 
 /**
  * Handles MQTT connections, subscriptions, and message handling.
@@ -41,7 +41,7 @@ class MqttHandler {
     // connection error; a running client keeps retrying after a broker outage.
     connect() {
         if (this.closing) {
-            return Promise.reject(new Error('MQTT handler is closed'))
+            return Promise.reject(mqttShutdownError)
         }
         if (this.connectionPromise) {
             return this.connectionPromise
@@ -85,8 +85,10 @@ class MqttHandler {
                 this.updateAvailability(true)
                 for (const [topic, entry] of this.latestPublications) {
                     entry.published = 0
-                    this.flushPublication(topic).catch((error) =>
-                        this.logger.error(`Retry failed: ${error}`),
+                    this.flushPublication(topic).catch(
+                        (error) =>
+                            error !== mqttShutdownError &&
+                            this.logger.error(`Retry failed: ${error}`),
                     )
                 }
                 for (const topic of this.subscriptions) {
@@ -150,7 +152,7 @@ class MqttHandler {
         }
         this.lastAvailability = state
         this.publish(topic, state, { retain: true, qos: 1 }).catch((error) => {
-            if (this.isConnected()) {
+            if (error !== mqttShutdownError && this.isConnected()) {
                 this.logger.error(`Availability publication failed: ${error}`)
             }
         })
@@ -225,7 +227,7 @@ class MqttHandler {
      */
     publish(topic, message, options = {}) {
         if (this.closing) {
-            return Promise.reject(new Error('MQTT handler is closed'))
+            return Promise.reject(mqttShutdownError)
         }
         if (!options.retain) {
             return this.mqttPublisher.publish(topic, message, options)
@@ -263,7 +265,11 @@ class MqttHandler {
         }
         entry.queued = true
         this.flushPublication(topic)
-            .catch((error) => entry.onError(error))
+            .catch((error) => {
+                if (error !== mqttShutdownError) {
+                    entry.onError(error)
+                }
+            })
             .finally(() => {
                 entry.queued = false
             })
@@ -294,8 +300,10 @@ class MqttHandler {
             .finally(() => {
                 entry.running = null
                 if (!failed && !this.closing && entry.published !== entry.version) {
-                    this.flushPublication(topic).catch((error) =>
-                        this.logger.error(`Retry failed: ${error}`),
+                    this.flushPublication(topic).catch(
+                        (error) =>
+                            error !== mqttShutdownError &&
+                            this.logger.error(`Retry failed: ${error}`),
                     )
                 }
             })
@@ -359,7 +367,7 @@ class MqttHandler {
         }
         this.closing = true
         this.rejectConnection?.(new Error('MQTT handler closed before startup completed'))
-        this.mqttPublisher?.cancelPending(new Error('MQTT handler closed'))
+        this.mqttPublisher?.cancelPending(mqttShutdownError)
         this.panelDeadline = 0
         clearTimeout(this.panelTimer)
         this.panelTimer = null

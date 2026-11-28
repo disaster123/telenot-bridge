@@ -364,3 +364,87 @@ it('F13 shares pending subscriptions, installs command callbacks before SUBACK a
     await ready
     await handler.close()
 })
+
+describe('F14 shutdown publication races', () => {
+    it.each(['before', 'after'])(
+        'closes quietly when panel teardown occurs %s MQTT close',
+        async (order) => {
+            await start()
+            handler.markPanelTraffic()
+            const topic = `${config.Connection.mqttConfig.publishTopic}/status`
+            await handler.flushPublication(topic)
+            logger.error.mockClear()
+            let staleAvailability
+            if (order === 'before') {
+                client.publish.mockImplementationOnce((topic, value, options, callback) => {
+                    staleAvailability = callback
+                })
+                handler.markPanelUnavailable()
+            }
+            const closed = handler.close()
+            if (order === 'after') handler.markPanelUnavailable()
+            await closed
+            staleAvailability?.(new Error('late callback'))
+            await Promise.resolve()
+            expect(logger.error).not.toHaveBeenCalled()
+            expect(client.publish).toHaveBeenLastCalledWith(
+                topic,
+                'offline',
+                { retain: true, qos: 1 },
+                expect.any(Function),
+            )
+            expect(client.end).toHaveBeenCalledWith(false, expect.any(Function))
+        },
+    )
+
+    it('cancels pending sensor and alarm writes without reporting failure or success', async () => {
+        await start()
+        await handler.flushPublication(`${config.Connection.mqttConfig.publishTopic}/status`)
+        const callbacks = []
+        client.publish.mockImplementation((topic, value, options, callback) => {
+            if (topic.endsWith('/status')) callback()
+            else callbacks.push(callback)
+        })
+        const success = jest.fn()
+        const failure = jest.fn()
+        handler.queuePublish('sensor', 'ON', { retain: true }, success, failure)
+        handler.queuePublish('alarm', 'armed_away', { retain: true }, success, failure)
+        const running = [...handler.latestPublications.values()].map((entry) =>
+            entry.running?.catch(() => {}),
+        )
+        logger.error.mockClear()
+        await handler.close()
+        await Promise.all(running)
+        callbacks.forEach((callback) => callback(new Error('late callback')))
+        expect(logger.error).not.toHaveBeenCalled()
+        expect(success).not.toHaveBeenCalled()
+        expect(failure).not.toHaveBeenCalled()
+        expect(handler.mqttPublisher.pending.size).toBe(0)
+    })
+
+    it('still logs genuine in-flight failures and final offline failures during shutdown', async () => {
+        await start()
+        await handler.flushPublication(`${config.Connection.mqttConfig.publishTopic}/status`)
+        const failure = jest.fn()
+        client.publish.mockImplementationOnce((topic, value, options, callback) =>
+            callback(new Error('broker denied')),
+        )
+        handler.queuePublish('sensor', 'ON', { retain: true }, jest.fn(), failure)
+        const running = handler.latestPublications.get('sensor').running.catch(() => {})
+        client.publish.mockImplementation((topic, value, options, callback) =>
+            callback(new Error('offline denied')),
+        )
+        await handler.close()
+        await running
+        expect(logger.error).toHaveBeenCalledWith('Failed to publish to sensor: broker denied')
+        expect(failure).toHaveBeenCalledWith(expect.objectContaining({ message: 'broker denied' }))
+        expect(logger.error).toHaveBeenCalledWith(expect.stringContaining('offline denied'))
+        expect(client.end).toHaveBeenCalledWith(true)
+        expect(mqtt.connect.mock.calls[0][1].will).toEqual({
+            topic: `${config.Connection.mqttConfig.publishTopic}/status`,
+            payload: 'offline',
+            qos: 1,
+            retain: true,
+        })
+    })
+})

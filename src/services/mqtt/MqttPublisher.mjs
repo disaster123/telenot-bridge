@@ -1,5 +1,7 @@
 import config from '../../config/config.mjs'
 
+export const mqttShutdownError = new Error('MQTT handler closed')
+
 /**
  * Handles MQTT message publishing.
  */
@@ -60,7 +62,9 @@ class MqttPublisher {
                     return
                 }
                 if (err) {
-                    this.logger.error(`Failed to publish to ${topic}: ${err.message}`)
+                    if (err !== mqttShutdownError) {
+                        this.logger.error(`Failed to publish to ${topic}: ${err.message}`)
+                    }
                     reject(err)
                 } else {
                     this.logger.info(`Successfully published to ${topic}`)

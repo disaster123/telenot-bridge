@@ -47,8 +47,9 @@ async function startApp() {
     let telenot
     let shutdownPromise
     const closeResources = async () => {
+        // Stop MQTT writes before panel teardown can change availability.
         // Start both closes even if a serial driver is still completing open.
-        const results = await Promise.allSettled([telenot?.close(), mqtt?.close()])
+        const results = await Promise.allSettled([mqtt?.close(), telenot?.close()])
         for (const result of results) {
             if (result.status === 'rejected') {
                 throw result.reason

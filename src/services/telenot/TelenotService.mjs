@@ -1,4 +1,5 @@
 import config from '../../config/config.mjs'
+import { mqttShutdownError } from '../mqtt/MqttPublisher.mjs'
 import StateManager from './StateManager.mjs'
 import CommandHandler from './CommandHandler.mjs'
 import SocketManager from '../socket/SocketManager.mjs'
@@ -82,9 +83,11 @@ class Telenot {
         this.mqttHandler.onMessage((topic, msg) => {
             if (topic === publishTopic) {
                 this.logger.verbose('Publishing current states...')
-                this.stateManager
-                    .publishAlarmState()
-                    .catch((error) => this.logger.error(`State publication failed: ${error}`))
+                this.stateManager.publishAlarmState().catch((error) => {
+                    if (error !== mqttShutdownError) {
+                        this.logger.error(`State publication failed: ${error}`)
+                    }
+                })
             } else if (topic === commandTopic) {
                 this.commandHandler.handleCommand(msg)
             }
