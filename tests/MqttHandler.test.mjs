@@ -191,3 +191,28 @@ describe('F06 panel availability', () => {
         )
     })
 })
+
+it('F09 bounds queued publications and delivers the latest observation on reconnect', async () => {
+    await start()
+    await handler.flushPublication(`${config.Connection.mqttConfig.publishTopic}/status`)
+    let release
+    client.publish.mockImplementationOnce((topic, message, options, callback) => {
+        release = callback
+    })
+    const success = jest.fn()
+    const error = jest.fn()
+    handler.queuePublish('sensor', 'first', { retain: true }, success, error)
+    for (let i = 0; i < 10000; i++)
+        handler.queuePublish('sensor', `latest-${i}`, { retain: true }, success, error)
+    expect(handler.latestPublications.get('sensor').message).toBe('latest-9999')
+    release(new Error('lost'))
+    await handler.latestPublications.get('sensor').running.catch(() => {})
+    expect(error).toHaveBeenCalledTimes(1)
+    client.publish.mockClear()
+    client.emit('connect')
+    await handler.flushPublication('sensor')
+    expect(
+        client.publish.mock.calls.filter(([topic]) => topic === 'sensor').map(([, value]) => value),
+    ).toEqual(['latest-9999'])
+    expect(success).toHaveBeenCalledTimes(1)
+})

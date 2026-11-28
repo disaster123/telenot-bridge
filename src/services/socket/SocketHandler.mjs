@@ -1,5 +1,6 @@
 import config from '../../config/config.mjs'
 import FrameDecoder, { isValidFrame } from './FrameDecoder.mjs'
+import LatestWorkQueue from '../../utils/LatestWorkQueue.mjs'
 
 // Confirmation ACK
 const CONF_ACK = Buffer.from('6802026800020216', 'hex')
@@ -66,6 +67,12 @@ class SocketHandler {
         }
 
         this.decoder = new FrameDecoder()
+        this.publications = new LatestWorkQueue((error) =>
+            this.logger.error(`MQTT publication failed: ${error}`),
+        )
+        this.frames = []
+        this.processing = null
+        this.maxPendingFrames = 128
         this.logger = logger
         this.telenot = telenot
         this.socketManager = socketManager
@@ -181,11 +188,22 @@ class SocketHandler {
         if (topic === config.Connection.mqttConfig.stateTopic) {
             this.telenot.stateManager?.recordAlarmState(message)
         }
-        const publishOptions = { retain: true }
-        return this.telenot.mqttHandler
-            .publish(topic, message, publishOptions)
-            .then(() => this.logger.info(`Published '${message}' to ${topic}`))
-            .catch((error) => this.logger.error(`Failed to publish to ${topic}: ${error}`))
+        if (this.telenot.mqttHandler.queuePublish) {
+            this.telenot.mqttHandler.queuePublish(
+                topic,
+                message,
+                { retain: true },
+                () => this.logger.info(`Published '${message}' to ${topic}`),
+                (error) => this.logger.error(`Failed to publish to ${topic}: ${error}`),
+            )
+            return Promise.resolve()
+        }
+        return this.publications.add(topic, () =>
+            this.telenot.mqttHandler
+                .publish(topic, message, { retain: true })
+                .then(() => this.logger.info(`Published '${message}' to ${topic}`))
+                .catch((error) => this.logger.error(`Failed to publish to ${topic}: ${error}`)),
+        )
     }
 
     /**
@@ -221,8 +239,8 @@ class SocketHandler {
 
             case TelenotMsgType.SYS_INT_ARMED:
                 const stateToPublish = this.virtualStateHandler.mapToExternalState('armed_home')
-                await this.publishToMQTT(config.Connection.mqttConfig.stateTopic, stateToPublish)
-                await this.publishToMQTT(
+                this.publishToMQTT(config.Connection.mqttConfig.stateTopic, stateToPublish)
+                this.publishToMQTT(
                     `${config.Connection.mqttConfig.diagnosticsTopic}/state`,
                     JSON.stringify({
                         state: stateToPublish,
@@ -236,8 +254,8 @@ class SocketHandler {
 
             case TelenotMsgType.SYS_DISARMED:
                 this.virtualStateHandler.resetVirtualModes()
-                await this.publishToMQTT(config.Connection.mqttConfig.stateTopic, 'disarmed')
-                await this.publishToMQTT(
+                this.publishToMQTT(config.Connection.mqttConfig.stateTopic, 'disarmed')
+                this.publishToMQTT(
                     `${config.Connection.mqttConfig.diagnosticsTopic}/state`,
                     JSON.stringify({
                         state: 'disarmed',
@@ -247,8 +265,8 @@ class SocketHandler {
                 return CONF_ACK
 
             case TelenotMsgType.SYS_EXT_ARMED:
-                await this.publishToMQTT(config.Connection.mqttConfig.stateTopic, 'armed_away')
-                await this.publishToMQTT(
+                this.publishToMQTT(config.Connection.mqttConfig.stateTopic, 'armed_away')
+                this.publishToMQTT(
                     `${config.Connection.mqttConfig.diagnosticsTopic}/state`,
                     JSON.stringify({
                         state: 'armed_away',
@@ -259,8 +277,8 @@ class SocketHandler {
                 return CONF_ACK
 
             case TelenotMsgType.ALARM:
-                await this.publishToMQTT(config.Connection.mqttConfig.stateTopic, 'triggered')
-                await this.publishToMQTT(
+                this.publishToMQTT(config.Connection.mqttConfig.stateTopic, 'triggered')
+                this.publishToMQTT(
                     `${config.Connection.mqttConfig.diagnosticsTopic}/alarm`,
                     JSON.stringify({
                         state: 'triggered',
@@ -272,7 +290,7 @@ class SocketHandler {
 
             // New message types from Java implementation
             case TelenotMsgType.INTRUSION:
-                await this.publishToMQTT(
+                this.publishToMQTT(
                     `${config.Connection.mqttConfig.diagnosticsTopic}/intrusion`,
                     JSON.stringify({
                         state: 'triggered',
@@ -283,7 +301,7 @@ class SocketHandler {
                 return CONF_ACK
 
             case TelenotMsgType.BATTERY_MALFUNCTION:
-                await this.publishToMQTT(
+                this.publishToMQTT(
                     `${config.Connection.mqttConfig.diagnosticsTopic}/battery`,
                     JSON.stringify({
                         state: 'malfunction',
@@ -293,7 +311,7 @@ class SocketHandler {
                 return CONF_ACK
 
             case TelenotMsgType.POWER_OUTAGE:
-                await this.publishToMQTT(
+                this.publishToMQTT(
                     `${config.Connection.mqttConfig.diagnosticsTopic}/power`,
                     JSON.stringify({
                         state: 'outage',
@@ -303,7 +321,7 @@ class SocketHandler {
                 return CONF_ACK
 
             case TelenotMsgType.OPTICAL_FLASHER_MALFUNCTION:
-                await this.publishToMQTT(
+                this.publishToMQTT(
                     `${config.Connection.mqttConfig.diagnosticsTopic}/flasher`,
                     JSON.stringify({
                         state: 'malfunction',
@@ -315,7 +333,7 @@ class SocketHandler {
             case TelenotMsgType.HORN_1_MALFUNCTION:
             case TelenotMsgType.HORN_2_MALFUNCTION:
                 const hornNumber = msgType === TelenotMsgType.HORN_1_MALFUNCTION ? 1 : 2
-                await this.publishToMQTT(
+                this.publishToMQTT(
                     `${config.Connection.mqttConfig.diagnosticsTopic}/horn${hornNumber}`,
                     JSON.stringify({
                         state: 'malfunction',
@@ -325,7 +343,7 @@ class SocketHandler {
                 return CONF_ACK
 
             case TelenotMsgType.COM_FAULT:
-                await this.publishToMQTT(
+                this.publishToMQTT(
                     `${config.Connection.mqttConfig.diagnosticsTopic}/communication`,
                     JSON.stringify({
                         state: 'fault',
@@ -336,7 +354,7 @@ class SocketHandler {
 
             case TelenotMsgType.RESTART:
                 this.logger.info('System restart detected')
-                await this.publishToMQTT(
+                this.publishToMQTT(
                     `${config.Connection.mqttConfig.diagnosticsTopic}/restart`,
                     JSON.stringify({
                         state: 'restart',
@@ -358,6 +376,7 @@ class SocketHandler {
 
     resetConnection() {
         this.decoder.reset()
+        this.frames.length = 0
         this.telenot.mqttHandler.markPanelUnavailable?.()
     }
 
@@ -365,21 +384,49 @@ class SocketHandler {
      * Handles incoming data from the socket connection.
      * @param {Buffer} data - The raw data received from the socket.
      */
-    async handleData(data) {
+    handleData(data) {
         if (!this.socketManager.getConnectionStatus()) {
             this.logger.error('Attempted to handle data on a closed socket')
-            return
+            return Promise.resolve()
         }
+        let overflow = false
+        this.decoder.push(data, (frame) => {
+            if (overflow) {
+                return
+            }
+            if (this.frames.length >= this.maxPendingFrames) {
+                overflow = true
+                this.frames.length = 0
+                this.logger.error('Panel frame queue overflow; reconnecting transport')
+                this.socketManager.restartConnection()
+                return
+            }
+            this.frames.push(frame)
+        })
+        if (overflow) {
+            this.resetConnection()
+        }
+        if (this.frames.length >= this.maxPendingFrames / 2) {
+            this.socketManager.pauseReading?.()
+        }
+        if (!this.processing) {
+            this.processing = this.processFrames().finally(() => {
+                this.processing = null
+                this.socketManager.resumeReading?.()
+            })
+        }
+        return this.processing
+    }
 
-        const frames = []
-        this.decoder.push(data, (frame) => frames.push(frame))
-        for (const frame of frames) {
-            this.telenot.mqttHandler.markPanelTraffic?.()
+    async processFrames() {
+        while (this.frames.length) {
+            const frame = this.frames.shift()
             try {
-                const sendBack = await this.parseData(frame.toString('hex'), frame)
-                if (sendBack) {
-                    await this.socketManager.sendData(sendBack)
-                }
+                this.telenot.mqttHandler.markPanelTraffic?.()
+                // Every validated frame has historically received this ACK,
+                // including valid unknown frames. MQTT never delays it.
+                await this.socketManager.sendData(CONF_ACK)
+                await this.parseData(frame.toString('hex'), frame)
             } catch (error) {
                 this.logger.error(`Error handling data: ${error}`)
             }

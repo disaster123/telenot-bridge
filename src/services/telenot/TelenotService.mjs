@@ -88,7 +88,9 @@ class Telenot {
         this.mqttHandler.onMessage((topic, msg) => {
             if (topic === publishTopic) {
                 this.logger.verbose('Publishing current states...')
-                this.stateManager.publishAlarmState()
+                this.stateManager
+                    .publishAlarmState()
+                    .catch((error) => this.logger.error(`State publication failed: ${error}`))
             } else if (topic === commandTopic) {
                 this.commandHandler.handleCommand(msg)
             }
@@ -121,13 +123,13 @@ class Telenot {
         const contentConfig = config.Telenot[contentName]
         if (!contentConfig) {
             this.logger.error(`Unknown content name: ${contentName}`)
-            return
+            return Promise.resolve()
         }
 
         const parts = [...hex.slice(contentConfig.offset)]
         const byteMap = new Map(parts.map((value, index) => [index, value]))
 
-        this.stateManager.handleStateChange(byteMap, contentName, contentConfig)
+        return this.stateManager.handleStateChange(byteMap, contentName, contentConfig)
     }
 
     /**

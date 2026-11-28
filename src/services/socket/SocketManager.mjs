@@ -97,6 +97,18 @@ class SocketManager {
         }
     }
 
+    pauseReading() {
+        this.socket?.pause()
+    }
+    resumeReading() {
+        this.socket?.resume()
+    }
+
+    restartConnection() {
+        this.isConnected = false
+        this.handleReconnect()
+    }
+
     /**
      * Sends data through the socket.
      * @param {Buffer|string} data - The data to send.

@@ -3,12 +3,20 @@
  * At most 255 payload bytes plus six framing bytes are retained.
  */
 export function isValidFrame(frame) {
-    if (frame.length < 8 || frame[0] !== 0x68 || frame[3] !== 0x68) return false
+    if (frame.length < 8 || frame[0] !== 0x68 || frame[3] !== 0x68) {
+        return false
+    }
     const length = frame[1]
-    if (length < 2 || length !== frame[2] || frame.length !== length + 6) return false
-    if (frame[frame.length - 1] !== 0x16) return false
+    if (length < 2 || length !== frame[2] || frame.length !== length + 6) {
+        return false
+    }
+    if (frame[frame.length - 1] !== 0x16) {
+        return false
+    }
     let sum = 0
-    for (let i = 4; i < frame.length - 2; i++) sum += frame[i]
+    for (let i = 4; i < frame.length - 2; i++) {
+        sum += frame[i]
+    }
     return (sum & 0xff) === frame[frame.length - 2]
 }
 
@@ -29,7 +37,9 @@ export default class FrameDecoder {
                     this.buffer = this.buffer.subarray(1)
                     continue
                 }
-                if (this.buffer.length < 4) break
+                if (this.buffer.length < 4) {
+                    break
+                }
                 const length = this.buffer[1]
                 if (length < 2 || length !== this.buffer[2] || this.buffer[3] !== 0x68) {
                     this.buffer = this.buffer.subarray(1)
@@ -45,7 +55,9 @@ export default class FrameDecoder {
                             break
                         }
                     }
-                    if (next < 0) break
+                    if (next < 0) {
+                        break
+                    }
                     this.buffer = this.buffer.subarray(next)
                     continue
                 }

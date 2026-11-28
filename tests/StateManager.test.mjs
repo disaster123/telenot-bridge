@@ -444,3 +444,30 @@ describe('F07 authoritative alarm state', () => {
         expect(mqtt.publish).toHaveBeenCalledWith('state', 'armed_night', { retain: true })
     })
 })
+
+it('F09 serializes snapshots, coalesces newer data, and cannot finish with stale state', async () => {
+    let release
+    const mqtt = {
+        publish: jest
+            .fn()
+            .mockImplementationOnce(
+                () =>
+                    new Promise((resolve) => {
+                        release = resolve
+                    }),
+            )
+            .mockResolvedValue(),
+    }
+    const manager = new StateManager({ info: jest.fn(), error: jest.fn() }, mqtt)
+    const content = { positions: [{ name: 'sensor', topic: 'sensor', hex: '00' }] }
+    const first = manager.handleStateChange(new Map([[0, 1]]), 'test', content)
+    for (let i = 0; i < 1000; i++) manager.handleStateChange(new Map([[0, 0]]), 'test', content)
+    expect(manager.stateWork.pending.size).toBe(1)
+    release()
+    await first
+    expect(mqtt.publish.mock.calls.map(([, payload]) => JSON.parse(payload).state)).toEqual([
+        'ON',
+        'OFF',
+    ])
+    expect(manager.lastPublishedStates.get('sensor')).toBe('OFF')
+})

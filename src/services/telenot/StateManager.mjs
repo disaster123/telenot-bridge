@@ -1,4 +1,5 @@
 import config from '../../config/config.mjs'
+import LatestWorkQueue from '../../utils/LatestWorkQueue.mjs'
 
 /**
  * Handles Telenot sensor states and their changes.
@@ -15,6 +16,9 @@ class StateManager {
         this.statesPrevious = new Map()
         this.lastPublishedStates = new Map()
         this.latestObservedStates = new Map()
+        this.stateWork = new LatestWorkQueue((error) =>
+            this.logger.error(`State processing failed: ${error}`),
+        )
         this.authoritativeAlarmState = null
         this.config = config
     }
@@ -49,10 +53,52 @@ class StateManager {
      * @param {string} contentName - The name of the content area.
      * @param {Object} contentConfig - The configuration for the content area.
      */
-    async handleStateChange(byteMap, contentName, contentConfig) {
-        this.statesPrevious.set(contentName, new Map(byteMap))
-        // Revisit unchanged observations too: a previous publication may have failed.
-        await this.publishPositionStates(byteMap, contentConfig.positions, contentName)
+    handleStateChange(byteMap, contentName, contentConfig) {
+        const snapshot = new Map(byteMap)
+        this.statesPrevious.set(contentName, snapshot)
+        // Observe the whole snapshot before any asynchronous publication.
+        for (const position of contentConfig.positions) {
+            const index = parseInt(position.hex, 16)
+            const byte = snapshot.get(Math.floor(index / 8))
+            if (byte !== undefined) {
+                const state = StateManager.mapBinaryValue(
+                    StateManager.reverseBinary(byte)[index % 8],
+                    position.inverted,
+                )
+                if (this.latestObservedStates.get(position.topic) !== state) {
+                    this.lastPublishedStates.delete(position.topic)
+                }
+                this.latestObservedStates.set(position.topic, state)
+                if (Object.values(this.alarmStateTopics()).includes(position.topic)) {
+                    this.authoritativeAlarmState = null
+                }
+            }
+        }
+        if (this.mqttHandler.queuePublish) {
+            for (const position of contentConfig.positions) {
+                const index = parseInt(position.hex, 16)
+                const byte = snapshot.get(Math.floor(index / 8))
+                if (byte !== undefined) {
+                    this.publishState(
+                        position,
+                        StateManager.reverseBinary(byte)[index % 8],
+                        Math.floor(index / 8),
+                        index % 8,
+                        contentName,
+                    )
+                }
+            }
+            return Promise.resolve()
+        }
+        return this.stateWork.add(contentName, async () => {
+            for (const position of contentConfig.positions) {
+                // A newer snapshot supersedes the remainder of this one.
+                if (this.statesPrevious.get(contentName) !== snapshot) {
+                    break
+                }
+                await this.publishPositionStates(snapshot, [position], contentName)
+            }
+        })
     }
 
     /**
@@ -129,6 +175,20 @@ class StateManager {
                 last_triggered: new Date().toISOString(),
             }
 
+            if (this.mqttHandler.queuePublish) {
+                this.mqttHandler.queuePublish(
+                    position.topic,
+                    JSON.stringify(payload),
+                    { retain: true },
+                    () => {
+                        if (this.latestObservedStates.get(position.topic) === state) {
+                            this.lastPublishedStates.set(position.topic, state)
+                        }
+                    },
+                    (error) => this.logger.error(`Failed to publish ${position.topic}: ${error}`),
+                )
+                return
+            }
             try {
                 await this.mqttHandler.publish(position.topic, JSON.stringify(payload), {
                     retain: true,
@@ -204,7 +264,9 @@ class StateManager {
     async publishAlarmState() {
         const stateTopic = this.config.Connection.mqttConfig.stateTopic
         const currentState = this.determineAlarmState()
-        if (currentState === null) return
+        if (currentState === null) {
+            return
+        }
 
         this.logger.info(`\x1b[33mPublishing state: ${currentState} to ${stateTopic}\x1b[0m`)
         await this.mqttHandler.publish(stateTopic, currentState, {
@@ -220,7 +282,9 @@ class StateManager {
         const topics = { ...this.config.Telenot.alarmStateTopics }
         for (const content of Object.values(this.config.Telenot)) {
             for (const position of content?.positions || []) {
-                if (position.alarmState) topics[position.alarmState] = position.topic
+                if (position.alarmState) {
+                    topics[position.alarmState] = position.topic
+                }
             }
         }
         return topics
@@ -231,17 +295,24 @@ class StateManager {
     }
 
     determineAlarmState() {
-        if (this.authoritativeAlarmState !== null) return this.authoritativeAlarmState
+        if (this.authoritativeAlarmState !== null) {
+            return this.authoritativeAlarmState
+        }
         const topics = this.alarmStateTopics()
         const away = this.latestObservedStates.get(topics.armed_away)
         const home = this.latestObservedStates.get(topics.armed_home)
-        if (away === 'ON') return 'armed_away'
-        if (home === 'ON') return 'armed_home'
+        if (away === 'ON') {
+            return 'armed_away'
+        }
+        if (home === 'ON') {
+            return 'armed_home'
+        }
         if (
             this.latestObservedStates.get(topics.disarmed) === 'ON' ||
             (away === 'OFF' && home === 'OFF')
-        )
+        ) {
             return 'disarmed'
+        }
         return null
     }
 }

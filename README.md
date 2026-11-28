@@ -219,3 +219,11 @@ requires an observed disarmed signal or both arming sensors observed OFF. Aggreg
 state now uses the same lowercase `disarmed`, `armed_home`, `armed_away` payloads
 as system state telegrams; consumers of the former uppercase aggregate responses
 must accept these existing system state values. Sensor JSON payloads are unchanged.
+
+MQTT publication does not block panel acknowledgements. Retained current states
+coalesce to the latest value per topic while a write is in flight; intermediate
+pending values are not an event history. Snapshot work is serialized and coalesced
+by content area. The validated frame queue holds at most 128 frames, pauses the
+transport at half capacity, and requests transport recovery on overflow instead
+of silently acknowledging discarded frames. MQTT startup fails on the first
+connection failure; after startup, mqtt.js alone owns automatic broker reconnects.

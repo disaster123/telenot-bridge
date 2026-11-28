@@ -250,6 +250,7 @@ describe('SocketHandler', () => {
             const hexData = completeFrame(hexStr)
 
             await socketHandler.parseData(hexStr, hexData)
+            await socketHandler.publications.running
 
             expect(mockVirtualStateHandler.mapToExternalState).toHaveBeenCalledWith('armed_home')
             expect(mockTelenot.mqttHandler.publish).toHaveBeenCalledWith(
@@ -269,6 +270,7 @@ describe('SocketHandler', () => {
             const hexData = completeFrame(hexStr)
 
             await socketHandler.parseData(hexStr, hexData)
+            await socketHandler.publications.running
 
             expect(mockVirtualStateHandler.resetVirtualModes).toHaveBeenCalled()
             expect(mockTelenot.mqttHandler.publish).toHaveBeenCalledWith(
@@ -452,6 +454,7 @@ describe('SocketHandler', () => {
         messageTests.forEach(({ type, hex, expectedResponse, publishChecks }) => {
             it(`should handle ${type} message correctly`, async () => {
                 const response = await socketHandler.parseData(hex, completeFrame(hex))
+                await socketHandler.publications.running
 
                 expect(response).toEqual(expectedResponse)
 
@@ -494,6 +497,40 @@ describe('SocketHandler', () => {
         expect(mockSocketManager.sendData).toHaveBeenCalledTimes(2)
         expect(mockTelenot.mqttHandler.markPanelTraffic).toHaveBeenCalledTimes(2)
         expect(await socketHandler.parseData('invalid', bad)).toBeNull()
+    })
+
+    it('F09 ACKs and processes later frames while MQTT is blocked, with bounded pending publications', async () => {
+        let release
+        mockTelenot.mqttHandler.publish.mockImplementationOnce(
+            () =>
+                new Promise((resolve) => {
+                    release = resolve
+                }),
+        )
+        const home = completeFrame('682c2c68730205020005310162')
+        const away = completeFrame('682c2c68730205020005320161')
+        const first = socketHandler.handleData(home)
+        const second = socketHandler.handleData(away)
+        await Promise.all([first, second])
+        expect(mockSocketManager.sendData).toHaveBeenCalledTimes(2)
+        for (let i = 0; i < 1000; i++) await socketHandler.handleData(away)
+        expect(socketHandler.publications.pending.size).toBeLessThanOrEqual(2)
+        release()
+        await socketHandler.publications.running
+        expect(
+            mockTelenot.mqttHandler.publish.mock.calls
+                .filter(([topic]) => topic.endsWith('/state') && !topic.includes('diagnostics'))
+                .map(([, value]) => value),
+        ).toEqual(['armed_home', 'armed_away'])
+    })
+
+    it('F09 stops accepting a burst on overflow and requests transport recovery', async () => {
+        mockSocketManager.restartConnection = jest.fn()
+        const frame = Buffer.from('6802026840024216', 'hex')
+        await socketHandler.handleData(Buffer.concat(Array(1000).fill(frame)))
+        expect(mockSocketManager.restartConnection).toHaveBeenCalledTimes(1)
+        expect(socketHandler.frames).toHaveLength(0)
+        expect(mockSocketManager.sendData).not.toHaveBeenCalled()
     })
 
     describe('handleData', () => {

@@ -110,6 +110,18 @@ class SerialManager {
         }, this.reconnectInterval)
     }
 
+    pauseReading() {
+        this.serialPort?.pause()
+    }
+    resumeReading() {
+        this.serialPort?.resume()
+    }
+
+    restartConnection() {
+        this.isConnected = false
+        this.handleReconnect()
+    }
+
     /**
      * Sends data through the serial port.
      * @param {Buffer|string} data - The data to send.
