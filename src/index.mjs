@@ -22,10 +22,10 @@ async function setupHomeAssistant(mqtt) {
     logger.info('Starting Home Assistant discovery...')
     const discovery = new HomeAssistantDiscovery(logger, mqtt)
     const sensors = [
-        ...config.Telenot.SICHERUNGSBEREICH.positions,
-        ...config.Telenot.SICHERUNGSBEREICH2.positions,
-        ...config.Telenot.MELDEBEREICHE.positions,
-        ...config.Telenot.MELDEGRUPPEN.positions,
+        ...(config.Telenot?.SICHERUNGSBEREICH?.positions ?? []),
+        ...(config.Telenot?.SICHERUNGSBEREICH2?.positions ?? []),
+        ...(config.Telenot?.MELDEBEREICHE?.positions ?? []),
+        ...(config.Telenot?.MELDEGRUPPEN?.positions ?? []),
     ]
     await discovery.publishDiscoveryMessages(sensors)
     logger.info(`Published discovery for ${sensors.length} sensors`)

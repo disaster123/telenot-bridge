@@ -219,6 +219,9 @@ class SocketHandler {
             return null
         }
         const msgType = this.getMsgType(hexStr)
+        if (this.telenot.native?.usesNativeAlarm && [5, 6, 7, 8].includes(msgType)) {
+            return CONF_ACK
+        }
         this.logger.debug(`Parsed msgType: ${msgType} (${MSG_TYPE_NAME[msgType] || 'UNKNOWN'})`)
 
         switch (msgType) {
@@ -231,11 +234,11 @@ class SocketHandler {
                 return CONF_ACK
 
             case TelenotMsgType.MP:
-                this.telenot.decodeHex(hex, config.Telenot.MELDEGRUPPEN.name)
+                this.telenot.decodeHex(hex, config.Telenot?.MELDEGRUPPEN?.name)
                 return CONF_ACK
 
             case TelenotMsgType.SB:
-                this.telenot.decodeHex(hex, config.Telenot.MELDEBEREICHE.name)
+                this.telenot.decodeHex(hex, config.Telenot?.MELDEBEREICHE?.name)
                 SocketHandler.readyToSendData.set(true)
                 return CONF_ACK
 
@@ -386,6 +389,7 @@ class SocketHandler {
         this.generation++
         this.decoder.reset()
         this.frames.length = 0
+        this.telenot.native?.invalidate('transport-reset')
         this.telenot.mqttHandler.markPanelUnavailable?.()
     }
 
@@ -443,7 +447,21 @@ class SocketHandler {
             try {
                 // Every validated frame has historically received this ACK,
                 // including valid unknown frames. MQTT never delays it.
-                await this.socketManager.sendData(CONF_ACK)
+                if (this.telenot.native) {
+                    let packet
+                    try {
+                        packet = this.telenot.native.observe(frame)
+                    } catch (error) {
+                        this.logger.warn(`Invalid native records: ${error.message}`)
+                        packet = {kind: 'unknown', poll: false, records: []}
+                    }
+                    await this.telenot.native.coordinator.respond(packet, this.telenot.native.discovery)
+                    if (!this.telenot.native.legacyConfigured) {
+                        continue
+                    }
+                } else {
+                    await this.socketManager.sendData(CONF_ACK)
+                }
                 if (this.closed || generation !== this.generation) {
                     continue
                 }

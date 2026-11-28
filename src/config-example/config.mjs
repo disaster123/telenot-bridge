@@ -27,6 +27,7 @@ const config = {
             baudRate: parseInt(process.env.SERIAL_BAUDRATE, 10) || 9600,
         },
     },
+    NativeDiscovery: process.env.NATIVE_DISCOVERY === 'true',
     Discover: process.env.DISCOVER === 'true',
     homeassistant_autodiscovery: process.env.HOMEASSISTANT_AUTODISCOVERY === 'true',
     Telenot: {

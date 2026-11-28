@@ -279,8 +279,8 @@ class StateManager {
      * @returns {string|null} Observed alarm state, or null while unknown.
      */
     alarmStateTopics() {
-        const topics = { ...this.config.Telenot.alarmStateTopics }
-        for (const content of Object.values(this.config.Telenot)) {
+        const topics = { ...this.config.Telenot?.alarmStateTopics }
+        for (const content of Object.values(this.config.Telenot ?? {})) {
             for (const position of content?.positions || []) {
                 if (position.alarmState) {
                     topics[position.alarmState] = position.topic

@@ -1,0 +1,107 @@
+import { jest, describe, it, expect, afterEach } from '@jest/globals'
+import config from '../src/config/config.mjs'
+import Telenot from '../src/services/telenot/TelenotService.mjs'
+import { encodeFrame, encodeQuery, ACK } from '../src/services/native/Protocol.mjs'
+const originalTelenot = config.Telenot
+const originalNative = config.NativeDiscovery
+const originalEnv = process.env.NATIVE_DISCOVERY
+const panels = []
+afterEach(async () => {
+    for (const p of panels.splice(0)) await p.close()
+    config.Telenot = originalTelenot
+    config.NativeDiscovery = originalNative
+    if (originalEnv === undefined) delete process.env.NATIVE_DISCOVERY
+    else process.env.NATIVE_DISCOVERY = originalEnv
+    jest.clearAllTimers()
+})
+function panel() {
+    config.NativeDiscovery = true
+    delete config.Telenot
+    const logger = Object.fromEntries(['info', 'error', 'warn', 'debug', 'verbose'].map(k => [k, jest.fn()]))
+    const mqtt = {queuePublish: jest.fn(), publish: jest.fn().mockResolvedValue(), subscribe: jest.fn().mockResolvedValue(),
+        onMessage: jest.fn(), removeAllListeners: jest.fn(), onConnected: jest.fn(() => () => {}),
+        isConnected: () => true, forgetPublications: jest.fn(), removeMessageListener: jest.fn()}
+    const p = new Telenot(logger, mqtt)
+    panels.push(p)
+    p.socketManager.sendData = jest.fn().mockResolvedValue()
+    p.socketManager.getConnectionStatus = () => true
+    p.socketManager.closeConnection = jest.fn().mockResolvedValue()
+    p.socketManager.createConnection = jest.fn()
+    return {p, mqtt, send: p.socketManager.sendData}
+}
+const block = (base, ext, bytes, device = 0) => encodeFrame([0x73, 2, bytes.length + 4, 0x24, device, base >> 8, base & 255, ext, ...bytes])
+const poll = encodeFrame([0x40, 2])
+describe('automatic opt-in native lifecycle', () => {
+    it('works without static addresses and publishes early cyclic state without waiting for MQTT', async () => {
+        const {p, mqtt, send} = panel()
+        await p.init()
+        mqtt.publish.mockImplementation(() => new Promise(() => {}))
+        await p.socketHandler.handleData(block(0, 1, [0x7f], 0x10))
+        expect(send).toHaveBeenLastCalledWith(ACK)
+        await p.socketHandler.handleData(poll)
+        expect(send).toHaveBeenLastCalledWith(encodeQuery())
+        await p.socketHandler.handleData(block(0, 0x71, [0x7f]))
+        await jest.advanceTimersByTimeAsync(1)
+        const state = mqtt.queuePublish.mock.calls.filter(c => c[0].endsWith('/0007/state')).at(-1)
+        expect(JSON.parse(state[1])).toMatchObject({name: null, state: 'ON', valid: true})
+        expect(p.native.discovery.points.size).toBe(1)
+    })
+    it('derives native-only alarm state from verified cyclic bits and preserves virtual night controls', async () => {
+        const {p, mqtt, send} = panel()
+        await p.init()
+        await p.socketHandler.handleData(block(0x530, 2, [0xfd]))
+        await jest.advanceTimersByTimeAsync(1)
+        expect(p.stateManager.determineAlarmState()).toBe('armed_home')
+        p.commandHandler.handleCommand('ARM_NIGHT')
+        await Promise.resolve()
+        expect(send).toHaveBeenLastCalledWith(Buffer.from('680909687301050200053102621516', 'hex'))
+        await p.socketHandler.handleData(block(0x530, 2, [0xfd]))
+        await jest.advanceTimersByTimeAsync(1)
+        expect(p.stateManager.determineAlarmState()).toBe('armed_night')
+        // Spontaneous disarmed text cannot override the cyclic snapshot.
+        const event = encodeFrame([0x73, 2, 5, 2, 0, 5, 0x30, 1, 0xe1])
+        await p.socketHandler.handleData(event)
+        expect(p.stateManager.determineAlarmState()).toBe('armed_night')
+        expect(mqtt.queuePublish.mock.calls.some(c => c[0] === config.Connection.mqttConfig.stateTopic && c[1] === 'armed_night')).toBe(true)
+    })
+    it('invalidates generations and queued replay on restart/disconnect and rescans only when live', async () => {
+        const {p, mqtt, send} = panel()
+        await p.init()
+        await p.socketHandler.handleData(poll)
+        await p.socketHandler.handleData(block(0, 0x71, [0xfe]))
+        await p.socketHandler.handleData(block(0, 1, [0xfe]))
+        await jest.advanceTimersByTimeAsync(1)
+        const before = p.native.store.generation
+        await p.socketHandler.handleData(encodeFrame([0x73, 2, 5, 2, 0, 255, 255, 1, 0x53]))
+        expect(p.native.store.generation).toBe(before + 1)
+        expect(p.native.store.get(0, 1).valid).toBe(false)
+        expect(p.native.discovery.points.size).toBe(0)
+        expect(mqtt.forgetPublications).toHaveBeenCalledWith(`${config.Connection.mqttConfig.publishTopic}/native/`)
+        await p.socketHandler.handleData(poll)
+        expect(send).toHaveBeenLastCalledWith(ACK)
+        await jest.advanceTimersByTimeAsync(4000)
+        await p.socketHandler.handleData(poll)
+        expect(send).toHaveBeenLastCalledWith(encodeQuery())
+        p.socketHandler.resetConnection()
+        expect(p.native.live).toBe(false)
+        await jest.advanceTimersByTimeAsync(4000)
+        const count = send.mock.calls.length
+        expect(send).toHaveBeenCalledTimes(count)
+    })
+    it('expires liveness and state while preserving configured legacy topics', async () => {
+        config.Telenot = originalTelenot
+        const {p} = panel()
+        await p.init()
+        await p.socketHandler.handleData(block(0, 1, [0xfe]))
+        await jest.advanceTimersByTimeAsync(60001)
+        expect(p.native.live).toBe(false)
+        expect(p.native.store.get(0, 1).valid).toBe(false)
+    })
+    it('leaves native mode disabled by default', () => {
+        config.NativeDiscovery = false
+        delete process.env.NATIVE_DISCOVERY
+        const logger = Object.fromEntries(['info', 'error', 'warn', 'debug'].map(k => [k, jest.fn()]))
+        const p = new Telenot(logger, {})
+        expect(p.native).toBeNull()
+    })
+})
