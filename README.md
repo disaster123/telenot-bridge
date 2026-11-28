@@ -253,3 +253,7 @@ retained cleanup coverage requirements and hardware verification limits. New
 native-only installations can use
 [`native-config.mjs`](src/config-example/native-config.mjs); existing installations
 can keep their current configuration during migration.
+
+Native discovery now also provides primitive MQTT fields for ioBroker alongside
+JSON. See the [scalar topic contract](NATIVE-DISCOVERY.md#f17-iobroker-scalar-topics)
+and the pending [hardware checklist and concise diagnostics](HARDWARE-CHECKLIST.md).

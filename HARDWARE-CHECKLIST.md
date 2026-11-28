@@ -1,0 +1,122 @@
+# F20 complex400 follow-up hardware checklist
+
+Status: **not performed by the implementation agent**. The earlier user-reported
+successful native scan is installation-specific evidence, not verification of the
+new scalar projection or authoritative coverage. All boxes below remain unchecked.
+Keep legacy/static management active; AP12 removal is not authorized yet.
+
+Use the current `feature/native-discovery` build with `NATIVE_DISCOVERY=true` and
+`USE_JSON_PAYLOAD=true`. Keep the existing `DISCOVER` and HA flag settings. Record
+the bridge commit and panel model/software version without panel serial/identifiers.
+No private names, capture files, inventory exports or sensitive states belong in Git.
+The automated follow-up regressions use anonymized synthetic data.
+
+## Local checks
+
+- [ ] Let the bounded scan finish. Check JSON `native/discovery`: phase, attempts,
+  `scanComplete`, `occupancyAuthoritative`, and `coverage.returned/accepted`. Keep
+  `scanComplete` separate from `native/status.stateSync`. Compare counts with this
+  installation's previous observation locally; do not assume any particular
+  input/output count, block count, point count or elapsed scan duration is universal.
+- [ ] Verify the inventory's occupied points remain present when names are blank
+  or timed out. An unnamed point may correctly report `state=OFF, valid=true`.
+  For scalars this means `name=UNKNOWN`, a separate `name_status`, and valid state.
+  Duplicate names must have different address topics and unchanged original names.
+- [ ] In ioBroker's MQTT adapter, inspect at least one input, reporting area,
+  bypass point, security status point and output when available. Confirm primitive
+  strings, not JSON strings/objects: `ON`, `OFF`, `UNKNOWN`, `true`, `false`.
+  A name beginning with a quote/bracket/brace must remain literal text if the
+  installation has one; do not rename a panel point just to exercise this case.
+  The JSON point topics and legacy payloads must still work in parallel.
+- [ ] Physically change a known input and restore it. Confirm the scalar and JSON
+  point state follow the latest cyclic status with the same active-low polarity.
+  Check that unrelated unchanged scalar fields are not repeatedly published.
+  In ioBroker, gate state with `valid=true`; never coerce `UNKNOWN` to OFF.
+- [ ] For an available reporting area at 0570–05EF, verify its own `state/valid`
+  and the separate occupied bypass at address +0080. Change the bypass using the
+  panel's existing procedure if appropriate and verify `disabled/disabled_valid`
+  follows that point. Confirm the bypass remains separately accessible under
+  `reporting_area_bypasses/YYYY` and JSON, even when its name differs. A missing
+  occupied bypass must give `disabled=UNKNOWN, disabled_valid=false` despite
+  cyclic coverage at that address. Independent missing-coverage cases that cannot
+  be produced on hardware remain covered by automated tests, not marked verified.
+- [ ] Check area-1 status points under `security_areas/0530` through `0537` as
+  available. Preserve their panel names. Only 0530/31/32/33/35/36 have confirmed
+  protocol labels; 0534/37 must have `status_label=UNKNOWN`. These are bit addresses,
+  not separate areas. Other status points belong to `system_status` or the
+  reporting/bypass groups. No multi-area semantics should be inferred.
+- [ ] Check available output status under `outputs`, without introducing any
+  automatic output control. Verify existing alarm/control topics and virtual
+  night mode still behave as before alongside legacy mapping.
+
+## Recovery checks
+
+- [ ] Disconnect MQTT while leaving panel traffic running, change an input locally,
+  then reconnect MQTT. Verify the latest JSON and scalar values replay; no additional
+  GMS scan or generation change should be caused by MQTT reconnect alone. An
+  unchanged valid value may legitimately replay on a new MQTT connection.
+- [ ] Disconnect/reconnect the configured serial/TCP transport, or observe the
+  configured panel-traffic timeout. Confirm a `Native scan invalidated:` reason,
+  new generation, JSON null/invalid states and scalar `UNKNOWN/false` validity.
+  Both reporting state and disabled validity must invalidate. Names may temporarily
+  be `UNKNOWN` until rediscovery. On resumed traffic, confirm the quiet window,
+  bounded rescan and recovery to fresh values on the same address-based topics.
+- [ ] Restart the panel when it is appropriate to do so. Confirm restart invalidation,
+  fresh cyclic coverage, names and state recovery; old pending replies must not
+  supply names for different addresses. GMS has no transaction ID, so an identical
+  very late reply to a new request for the same address remains indistinguishable.
+- [ ] Restart the bridge process with retained MQTT data present. Check prior scalar
+  validity becomes false until current-generation coverage exists. Verify the
+  inventory retains the numeric address/group cleanup journal across the restart.
+- [ ] Confirm a partial/non-authoritative scan emits no zero-byte retained deletion
+  for either JSON or scalars. Removed or superseded scalar points may remain as
+  explicit unknown/invalid values. Do not lower the deletion gate to test cleanup
+  on hardware: interruption-safe JSON/scalar cleanup is tested synthetically, and
+  real authoritative extent still needs independent proof.
+
+## Concise diagnostics to collect
+
+Use `LOGLEVEL=info` for normal operation. Expect `Native scan:` phase/count summaries
+and `Native scan invalidated:` reasons. Normal ACKs must not warn. Individual MQTT
+success lines belong only at debug; real errors and native NAK/error warnings
+remain visible. Phase summaries must not repeat on every normal status frame.
+
+For one coverage investigation, restart using the existing deployment with
+`LOGLEVEL=debug` and the same native opt-in. For example, when launching Node
+directly (with the existing configuration and other environment variables):
+
+```sh
+LOGLEVEL=debug NATIVE_DISCOVERY=true npm start 2>&1 | rg --line-buffered 'Native (coverage block:|scan:|scan invalidated:)'
+```
+
+To extract existing log files, use the source logger's `src/logs/combined.log`:
+
+```sh
+rg 'Native (coverage block:|scan:|scan invalidated:)' src/logs/combined.log
+rg 'Native discovery: (nak|panel-error|unsupported-|inconsistent-|overlapping-|ambiguous-|unmatched-)' src/logs/combined.log
+```
+
+For the sample Compose service, set `LOGLEVEL=debug` in its actual environment,
+recreate the service using the existing deployment procedure, then filter:
+
+```sh
+docker compose logs --no-color telenot | rg 'Native (coverage block:|scan:|scan invalidated:)'
+```
+
+Confirm the deployment passes `NATIVE_DISCOVERY` through to the container (or has
+`NativeDiscovery` enabled in its existing config). Merely setting a shell variable
+that Compose does not forward does not enable it inside the container. Return to
+`LOGLEVEL=info` afterwards. Debug logs elsewhere may contain raw frames, names or
+states; share only reviewed filtered output, never a complete debug file.
+
+The minimum coverage evidence is every `Native coverage block:` header from one
+scan's attempts: generation, attempt, device, extension, base, byte count, inclusive
+end and acceptance. Also include the count-only phase summaries and the `coverage`
+object from JSON `native/discovery`. These contain no names, occupancy/state byte
+values or identifiers. Counts alone cannot distinguish gaps and overlapping blocks.
+Headers establish returned ranges, not a universal protocol ceiling; independent
+panel/firmware evidence of complete extent is still required to change the gate.
+
+Report pass/fail/pending for the checks, anonymized symptoms, bridge commit and
+sanitized diagnostics. Mark unavailable hardware scenarios pending rather than
+claiming verification. Do not export/commit the panel's names or captured telegrams.

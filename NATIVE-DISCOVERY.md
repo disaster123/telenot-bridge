@@ -294,3 +294,8 @@ attempts, point/name/validity counts and accepted coverage counts; it does not
 include panel names or per-point state values. Normal cyclic traffic does not
 repeat an unchanged phase summary. `Native scan invalidated:` records restart,
 transport or liveness invalidation reasons.
+
+The pending [F20 hardware checklist](HARDWARE-CHECKLIST.md) gives local state,
+restart/reconnect, ioBroker, logging and coverage-evidence checks. It has not been
+performed by the implementation agent; AP12 static-management removal remains
+outside this change.
