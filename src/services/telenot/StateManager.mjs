@@ -15,7 +15,7 @@ class StateManager {
         this.statesPrevious = new Map()
         this.lastPublishedStates = new Map()
         this.latestObservedStates = new Map()
-        this.initialStatePublished = false
+        this.authoritativeAlarmState = null
         this.config = config
     }
 
@@ -101,6 +101,9 @@ class StateManager {
         const state = StateManager.mapBinaryValue(bitValue, position.inverted)
         const previousObserved = this.latestObservedStates.get(position.topic)
         this.latestObservedStates.set(position.topic, state)
+        if (Object.values(this.alarmStateTopics()).includes(position.topic)) {
+            this.authoritativeAlarmState = null
+        }
         if (previousObserved === state && this.lastPublishedStates.get(position.topic) === state) {
             return
         }
@@ -201,6 +204,7 @@ class StateManager {
     async publishAlarmState() {
         const stateTopic = this.config.Connection.mqttConfig.stateTopic
         const currentState = this.determineAlarmState()
+        if (currentState === null) return
 
         this.logger.info(`\x1b[33mPublishing state: ${currentState} to ${stateTopic}\x1b[0m`)
         await this.mqttHandler.publish(stateTopic, currentState, {
@@ -210,16 +214,35 @@ class StateManager {
 
     /**
      * Determines the current alarm state from the last published states.
-     * @returns {string} Either 'DISARMED', 'ARMED_HOME', or 'ARMED_AWAY'.
+     * @returns {string|null} Observed alarm state, or null while unknown.
      */
+    alarmStateTopics() {
+        const topics = { ...this.config.Telenot.alarmStateTopics }
+        for (const content of Object.values(this.config.Telenot)) {
+            for (const position of content?.positions || []) {
+                if (position.alarmState) topics[position.alarmState] = position.topic
+            }
+        }
+        return topics
+    }
+
+    recordAlarmState(state) {
+        this.authoritativeAlarmState = state
+    }
+
     determineAlarmState() {
-        if (this.lastPublishedStates.get('telenot/alarm/kg/ema_zentrale/extern_scharf') === 'ON') {
-            return 'ARMED_AWAY'
-        }
-        if (this.lastPublishedStates.get('telenot/alarm/kg/ema_zentrale/intern_scharf') === 'ON') {
-            return 'ARMED_HOME'
-        }
-        return 'DISARMED'
+        if (this.authoritativeAlarmState !== null) return this.authoritativeAlarmState
+        const topics = this.alarmStateTopics()
+        const away = this.latestObservedStates.get(topics.armed_away)
+        const home = this.latestObservedStates.get(topics.armed_home)
+        if (away === 'ON') return 'armed_away'
+        if (home === 'ON') return 'armed_home'
+        if (
+            this.latestObservedStates.get(topics.disarmed) === 'ON' ||
+            (away === 'OFF' && home === 'OFF')
+        )
+            return 'disarmed'
+        return null
     }
 }
 

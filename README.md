@@ -208,3 +208,14 @@ panel traffic for `Connection.panelTrafficTimeoutMs` (default 60000 ms) reports
 heartbeat interval: choose a value above the longest normal interval observed for
 your panel. No polling or new status requests are sent. Broker connectivity remains
 separate internally; reconnecting the broker does not renew panel freshness.
+
+Alarm state is unknown on startup and is not published as disarmed. System state
+telegrams provide authoritative state, including virtual night mode. To derive
+alarm state from configured sensors, add `alarmState: 'armed_home'`,
+`alarmState: 'armed_away'` or `alarmState: 'disarmed'` to the corresponding position
+(as in the example), or set `Telenot.alarmStateTopics` with those keys and your
+sensor topics. Topics are never inferred from a fixed installation path. Disarmed
+requires an observed disarmed signal or both arming sensors observed OFF. Aggregate
+state now uses the same lowercase `disarmed`, `armed_home`, `armed_away` payloads
+as system state telegrams; consumers of the former uppercase aggregate responses
+must accept these existing system state values. Sensor JSON payloads are unchanged.

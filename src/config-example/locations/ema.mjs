@@ -27,6 +27,7 @@ const ema = {
         {
             hex: '0x40',
             name: 'Unscharf',
+            alarmState: 'disarmed',
             name_ha: 'System Unscharf',
             type: 'systemstatus',
             topic: `${TOPIC_PREFIX}/unscharf`,
@@ -36,6 +37,7 @@ const ema = {
         {
             hex: '0x41',
             name: 'Intern scharf',
+            alarmState: 'armed_home',
             name_ha: 'System Intern Scharf',
             type: 'systemstatus',
             topic: `${TOPIC_PREFIX}/intern_scharf`,
@@ -45,6 +47,7 @@ const ema = {
         {
             hex: '0x42',
             name: 'Extern scharf',
+            alarmState: 'armed_away',
             name_ha: 'System Extern Scharf',
             type: 'systemstatus',
             topic: `${TOPIC_PREFIX}/extern_scharf`,

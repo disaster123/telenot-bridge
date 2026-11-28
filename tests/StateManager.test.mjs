@@ -241,60 +241,72 @@ describe('StateManager', () => {
 
     describe('publishAlarmState', () => {
         it('should publish the correct alarm state and log info', async () => {
-            jest.spyOn(stateManager, 'determineAlarmState').mockReturnValue('ARMED_HOME')
+            jest.spyOn(stateManager, 'determineAlarmState').mockReturnValue('armed_home')
 
             await stateManager.publishAlarmState()
 
             expect(mockMqttHandler.publish).toHaveBeenCalledWith(
                 config.Connection.mqttConfig.stateTopic,
-                'ARMED_HOME',
+                'armed_home',
                 { retain: true },
             )
             expect(mockLogger.info).toHaveBeenCalledWith(
-                `\x1b[33mPublishing state: ARMED_HOME to ${config.Connection.mqttConfig.stateTopic}\x1b[0m`,
+                `\x1b[33mPublishing state: armed_home to ${config.Connection.mqttConfig.stateTopic}\x1b[0m`,
             )
         })
 
         it('should handle publish failure and log error', async () => {
             const error = new Error('Publish failed')
-            jest.spyOn(stateManager, 'determineAlarmState').mockReturnValue('DISARMED')
+            jest.spyOn(stateManager, 'determineAlarmState').mockReturnValue('disarmed')
             mockMqttHandler.publish.mockRejectedValueOnce(error)
 
             await expect(stateManager.publishAlarmState()).rejects.toThrow(error)
 
             expect(mockLogger.info).toHaveBeenCalledWith(
-                `\x1b[33mPublishing state: DISARMED to ${config.Connection.mqttConfig.stateTopic}\x1b[0m`,
+                `\x1b[33mPublishing state: disarmed to ${config.Connection.mqttConfig.stateTopic}\x1b[0m`,
             )
         })
     })
 
     describe('determineAlarmState', () => {
+        beforeEach(() => {
+            stateManager.config = {
+                ...config,
+                Telenot: {
+                    ...config.Telenot,
+                    alarmStateTopics: {
+                        armed_home: 'telenot/alarm/kg/ema_zentrale/intern_scharf',
+                        armed_away: 'telenot/alarm/kg/ema_zentrale/extern_scharf',
+                    },
+                },
+            }
+        })
         it('should return ARMED_AWAY when extern_scharf is ON', () => {
-            stateManager.lastPublishedStates.set(
+            stateManager.latestObservedStates.set(
                 'telenot/alarm/kg/ema_zentrale/extern_scharf',
                 'ON',
             )
-            expect(stateManager.determineAlarmState()).toBe('ARMED_AWAY')
+            expect(stateManager.determineAlarmState()).toBe('armed_away')
         })
 
         it('should return ARMED_HOME when intern_scharf is ON and extern_scharf is not ON', () => {
-            stateManager.lastPublishedStates.set(
+            stateManager.latestObservedStates.set(
                 'telenot/alarm/kg/ema_zentrale/intern_scharf',
                 'ON',
             )
-            expect(stateManager.determineAlarmState()).toBe('ARMED_HOME')
+            expect(stateManager.determineAlarmState()).toBe('armed_home')
         })
 
         it('should return DISARMED when neither extern_scharf nor intern_scharf is ON', () => {
-            stateManager.lastPublishedStates.set(
+            stateManager.latestObservedStates.set(
                 'telenot/alarm/kg/ema_zentrale/extern_scharf',
                 'OFF',
             )
-            stateManager.lastPublishedStates.set(
+            stateManager.latestObservedStates.set(
                 'telenot/alarm/kg/ema_zentrale/intern_scharf',
                 'OFF',
             )
-            expect(stateManager.determineAlarmState()).toBe('DISARMED')
+            expect(stateManager.determineAlarmState()).toBe('disarmed')
         })
     })
 
@@ -401,5 +413,34 @@ describe('F05 unchanged observation retry', () => {
         await manager.handleStateChange(new Map([[0, 1]]), 'test', content)
         expect(manager.lastPublishedStates.get('sensor')).toBe('ON')
         expect(mqtt.publish).toHaveBeenCalledTimes(2)
+    })
+})
+
+describe('F07 authoritative alarm state', () => {
+    it('publishes nothing at startup, uses configured roles and keeps direct system state', async () => {
+        const mqtt = { publish: jest.fn().mockResolvedValue() }
+        const manager = new StateManager({ info: jest.fn() }, mqtt)
+        manager.config = {
+            Connection: { mqttConfig: { stateTopic: 'state' } },
+            Telenot: {
+                custom: {
+                    positions: [
+                        { topic: 'custom/home', alarmState: 'armed_home' },
+                        { topic: 'custom/away', alarmState: 'armed_away' },
+                    ],
+                },
+            },
+        }
+        await manager.publishAlarmState()
+        expect(mqtt.publish).not.toHaveBeenCalled()
+        manager.latestObservedStates.set('custom/home', 'OFF')
+        expect(manager.determineAlarmState()).toBeNull()
+        manager.latestObservedStates.set('custom/away', 'OFF')
+        expect(manager.determineAlarmState()).toBe('disarmed')
+        manager.latestObservedStates.set('custom/away', 'ON')
+        expect(manager.determineAlarmState()).toBe('armed_away')
+        manager.recordAlarmState('armed_night')
+        await manager.publishAlarmState()
+        expect(mqtt.publish).toHaveBeenCalledWith('state', 'armed_night', { retain: true })
     })
 })

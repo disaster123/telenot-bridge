@@ -178,6 +178,9 @@ class SocketHandler {
      * @returns {Promise<void>} Resolves when publish is complete.
      */
     publishToMQTT(topic, message) {
+        if (topic === config.Connection.mqttConfig.stateTopic) {
+            this.telenot.stateManager?.recordAlarmState(message)
+        }
         const publishOptions = { retain: true }
         return this.telenot.mqttHandler
             .publish(topic, message, publishOptions)
