@@ -107,7 +107,6 @@ export default class Discovery {
             // Bare errors have no identity and may be delayed control rejections.
             const point = this.points.get(pending.address)
             point.nameStatus = 'error'
-            point.nameErrorCode = errors[0].code
             this.errorCounts.correlated++
             this.pending = null
             this.names.shift()

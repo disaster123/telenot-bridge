@@ -329,8 +329,8 @@ query timeouts. `Native scan:` summaries add `name_errors`, `unattributed_errors
 and `name_timeouts`. An error is attributed only to a live, non-aborted, exclusive
 pending text request when the same clean data frame also contains exactly one
 matching address/extension/device area record or matching text-query echo. An
-attributed negative reply ends that request with additive `nameStatus: "error"`
-(and numeric JSON `nameErrorCode`); scalar `name_status=error` uses existing topics.
+attributed negative reply ends that request with additive `nameStatus: "error"`;
+scalar `name_status=error` uses existing topics and error codes stay in diagnostics.
 It never deletes the occupied point or changes cyclic-state validity. No extra
 scalar fields or topics are introduced.
 

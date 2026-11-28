@@ -83,6 +83,7 @@ it('F22 counts unaddressed explicit errors separately from terminal query timeou
 
 it('F22 marks only address-correlated panel errors as name errors and retains occupied points', () => {
     const d = scanning()
+    const originalKeys = Object.keys(d.points.get(7)).sort()
     const packet = (address, code, extra = [], device = 0) => parseFrame(encodeFrame([0x73, 2,
         5, 0x10, 0, 0, address, 0x73, 0x0c, ...extra, 2, 0x11, device, code]))
     d.ingest(packet(8, 0x19), 50)
@@ -90,9 +91,10 @@ it('F22 marks only address-correlated panel errors as name errors and retains oc
     d.ingest(packet(7, 0x18, [], 2), 70)
     expect(d.pending.address).toBe(7)
     d.ingest(packet(7, 0x19, [7, 0x50, 26, 20, 1, 1, 0, 0, 0]), 100)
-    expect(d.points.get(7)).toMatchObject({name: null, nameStatus: 'error', nameErrorCode: 0x19})
+    expect(d.points.get(7)).toMatchObject({name: null, nameStatus: 'error'})
     expect(d.points.size).toBe(2)
     expect(d.errorCounts).toEqual({correlated: 1, unattributed: 3, timeouts: 0})
+    expect(Object.keys(d.points.get(7)).sort()).toEqual(originalKeys)
     d.nextRequest(500)
     d.ingest(reply(8), 600)
     expect(d.points.get(8).nameStatus).toBe('known')
