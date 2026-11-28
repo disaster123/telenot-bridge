@@ -44,6 +44,7 @@ describe('SerialManager', () => {
         mockSerialPort = {
             open: jest.fn((callback) => callback()),
             on: jest.fn(),
+            removeAllListeners: jest.fn(),
             pipe: jest.fn(() => mockParser),
             write: jest.fn(),
             close: jest.fn((callback) => callback && callback()),
@@ -132,6 +133,49 @@ describe('SerialManager', () => {
         mockSerialPort.on.mock.calls.find(([event]) => event === 'open')[1]()
         expect(serialManager.isConnected).toBe(true)
         expect(jest.getTimerCount()).toBe(0)
+    })
+
+    it('F11 intentional close cancels retries and ignores late events', async () => {
+        serialManager.createConnection(onData, onError, onClose)
+        const error = mockSerialPort.on.mock.calls.find(([event]) => event === 'error')[1]
+        const closed = mockSerialPort.on.mock.calls.find(([event]) => event === 'close')[1]
+        error(new Error('lost'))
+        await serialManager.closeConnection()
+        closed()
+        error(new Error('late'))
+        jest.advanceTimersByTime(60000)
+        expect(jest.getTimerCount()).toBe(0)
+        expect(mockSerialPort.open).not.toHaveBeenCalled()
+        expect(serialManager.getConnectionStatus()).toBe(false)
+    })
+
+    it('F11 closes an in-flight open when the driver completes', async () => {
+        mockSerialPort.isOpen = false
+        mockSerialPort.opening = true
+        serialManager.createConnection(onData, onError, onClose)
+        const opened = mockSerialPort.on.mock.calls.find(([event]) => event === 'open')[1]
+        const close = serialManager.closeConnection()
+        expect(mockSerialPort.close).not.toHaveBeenCalled()
+        mockSerialPort.isOpen = true
+        mockSerialPort.opening = false
+        opened()
+        await close
+        expect(mockSerialPort.close).toHaveBeenCalledTimes(1)
+        expect(serialManager.serialPort).toBeNull()
+        expect(jest.getTimerCount()).toBe(0)
+    })
+
+    it('F11 retires destroyed streams before opening one replacement', () => {
+        serialManager.createConnection(onData, onError, onClose)
+        const retired = mockSerialPort
+        retired.destroyed = true
+        retired.isOpen = false
+        mockSerialPort = { ...retired, destroyed: false, on: jest.fn() }
+        serialManager.handleReconnect()
+        jest.advanceTimersByTime(5000)
+        expect(retired.removeAllListeners).toHaveBeenCalledTimes(1)
+        expect(serialManager.serialPort).toBe(mockSerialPort)
+        expect(mockSerialPort.on).toHaveBeenCalledWith('data', expect.any(Function))
     })
 
     it('should send data through serial port when connected', async () => {

@@ -12,6 +12,7 @@ class MqttPublisher {
     constructor(mqttClient, logger) {
         this.mqttClient = mqttClient
         this.logger = logger
+        this.pending = new Set()
     }
 
     /**
@@ -54,7 +55,10 @@ class MqttPublisher {
                 }
             }
 
-            this.mqttClient.publish(topic, payload, options, (err) => {
+            const complete = (err) => {
+                if (!this.pending.delete(complete)) {
+                    return
+                }
                 if (err) {
                     this.logger.error(`Failed to publish to ${topic}: ${err.message}`)
                     reject(err)
@@ -62,8 +66,20 @@ class MqttPublisher {
                     this.logger.info(`Successfully published to ${topic}`)
                     resolve()
                 }
-            })
+            }
+            this.pending.add(complete)
+            try {
+                this.mqttClient.publish(topic, payload, options, complete)
+            } catch (error) {
+                complete(error)
+            }
         })
+    }
+
+    cancelPending(error) {
+        for (const complete of this.pending) {
+            complete(error)
+        }
     }
 
     /**

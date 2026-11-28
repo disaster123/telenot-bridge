@@ -109,8 +109,15 @@ class Telenot {
             },
         )
 
-        // Publish initial alarm state
+        // Publish only if authoritative state is already known
         await this.stateManager.publishAlarmState()
+    }
+
+    async close() {
+        this.socketHandler.close()
+        this.stateManager.stateWork.stop()
+        await this.socketManager.closeConnection()
+        this.isInitialized = false
     }
 
     /**
@@ -221,7 +228,7 @@ class Telenot {
      * @param {number} address - The address of the area to disarm.
      */
     disarmArea(address) {
-        this.sendCommand(this.createCommandMessage(address, 1320, 'E1'), 'disarmArea')
+        return this.sendCommand(this.createCommandMessage(address, 1320, 'E1'), 'disarmArea')
     }
 
     /**
@@ -229,7 +236,7 @@ class Telenot {
      * @param {number} address - The address of the area to internally arm.
      */
     intArmArea(address) {
-        this.sendCommand(this.createCommandMessage(address, 1321, '62'), 'intArmArea')
+        return this.sendCommand(this.createCommandMessage(address, 1321, '62'), 'intArmArea')
     }
 
     /**
@@ -237,7 +244,7 @@ class Telenot {
      * @param {number} address - The address of the area to externally arm.
      */
     extArmArea(address) {
-        this.sendCommand(this.createCommandMessage(address, 1322, '61'), 'extArmArea')
+        return this.sendCommand(this.createCommandMessage(address, 1322, '61'), 'extArmArea')
     }
 
     /**
@@ -245,7 +252,7 @@ class Telenot {
      * @param {number} address - The address of the area to reset.
      */
     resetArmArea(address) {
-        this.sendCommand(this.createCommandMessage(address, 1323, '52'), 'resetArmArea')
+        return this.sendCommand(this.createCommandMessage(address, 1323, '52'), 'resetArmArea')
     }
 }
 

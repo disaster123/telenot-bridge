@@ -289,3 +289,18 @@ describe('CommandHandler', () => {
         })
     })
 })
+
+it('F11 handles command write rejection during disconnect or shutdown', async () => {
+    const logger = { verbose: jest.fn(), error: jest.fn() }
+    const service = {
+        disarmArea: jest.fn().mockRejectedValue(new Error('transport closed')),
+        intArmArea: jest.fn(),
+        extArmArea: jest.fn(),
+        resetArmArea: jest.fn(),
+    }
+    const virtual = { mapToInternalState: (value) => value, resetVirtualModes: jest.fn() }
+    const handler = new CommandHandler(logger, service, virtual)
+    expect(handler.handleCommand('DISARM')).toBe(true)
+    await Promise.resolve()
+    expect(logger.error).toHaveBeenCalledWith('Command failed: Error: transport closed')
+})

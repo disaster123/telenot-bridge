@@ -328,3 +328,16 @@ describe('TelenotService', () => {
         })
     })
 })
+
+it('F11 closes transport and stops state work before MQTT shutdown', async () => {
+    const logger = { info: jest.fn() }
+    const telenot = new Telenot(logger, { publish: jest.fn() })
+    const stop = jest.spyOn(telenot.stateManager.stateWork, 'stop')
+    const closeFrames = jest.spyOn(telenot.socketHandler, 'close')
+    const closeTransport = jest.spyOn(telenot.socketManager, 'closeConnection').mockResolvedValue()
+    await telenot.close()
+    expect(closeFrames).toHaveBeenCalledTimes(1)
+    expect(stop).toHaveBeenCalledTimes(1)
+    expect(closeTransport).toHaveBeenCalledTimes(1)
+    expect(telenot.isInitialized).toBe(false)
+})

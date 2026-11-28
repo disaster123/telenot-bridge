@@ -18,6 +18,8 @@ class SerialManager {
         this.logger = logger
         this.config = config
         this.serialPort = null
+        this.closed = false
+        this.closePromise = null
         this.isConnected = false
         this.reconnectAttempts = 0
         this.reconnectInterval = 5000
@@ -37,6 +39,8 @@ class SerialManager {
      * @returns {SerialPort} The created serial port.
      */
     createConnection(onData = () => {}, onError = () => {}, onClose = () => {}) {
+        this.closed = false
+        this.closePromise = null
         const { path, baudRate } = this.config.Connection.serialConfig
 
         this.connectionCallbacks = { onData, onError, onClose }
@@ -55,6 +59,10 @@ class SerialManager {
         })
 
         serialPort.on('open', () => {
+            if (this.closed) {
+                this.closePort()
+                return
+            }
             this.logger.info(`Connected to serial device at ${path} (${baudRate} baud)`)
             this.isConnected = true
             this.reconnectAttempts = 0
@@ -62,15 +70,27 @@ class SerialManager {
             this.reconnectTimeout = null
         })
 
-        serialPort.on('data', (data) => this.connectionCallbacks.onData(data))
+        serialPort.on('data', (data) => {
+            if (!this.closed) {
+                this.connectionCallbacks.onData(data)
+            }
+        })
         serialPort.on('error', (error) => {
+            if (this.closed) {
+                this.finishClose?.()
+                return
+            }
             this.isConnected = false
-            onError(error)
+            this.connectionCallbacks.onError(error)
             this.handleReconnect()
         })
         serialPort.on('close', () => {
+            if (this.closed) {
+                this.finishClose?.()
+                return
+            }
             this.isConnected = false
-            onClose()
+            this.connectionCallbacks.onClose()
             this.handleReconnect()
         })
 
@@ -83,7 +103,7 @@ class SerialManager {
      * @private
      */
     handleReconnect() {
-        if (this.reconnectTimeout) {
+        if (this.closed || this.reconnectTimeout) {
             return
         }
         this.reconnectAttempts++
@@ -91,17 +111,45 @@ class SerialManager {
         this.reconnectTimeout = setTimeout(() => {
             this.reconnectTimeout = null
             const port = this.serialPort
-            if (!port || port.opening) {
+            if (this.closed) {
+                return
+            }
+            if (!port || port.opening || port.closing) {
                 this.handleReconnect()
                 return
             }
+            if (port.destroyed) {
+                // A stream destroyed by a write error cannot be reused. Retire
+                // its listeners/handle before opening one replacement.
+                port.removeAllListeners()
+                port.on('error', () => {})
+                const replace = () => {
+                    if (this.serialPort === port) {
+                        this.serialPort = null
+                    }
+                    if (!this.closed) {
+                        const { onData, onError, onClose } = this.connectionCallbacks
+                        this.createConnection(onData, onError, onClose)
+                    }
+                }
+                if (port.isOpen) {
+                    port.close(replace)
+                } else {
+                    replace()
+                }
+                return
+            }
             // Reuse the port and its listeners; never open competing handles.
-            const reopen = () =>
+            const reopen = () => {
+                if (this.closed) {
+                    return
+                }
                 port.open((error) => {
                     if (error) {
                         this.handleReconnect()
                     }
                 })
+            }
             if (port.isOpen) {
                 port.close(reopen)
             } else {
@@ -154,15 +202,42 @@ class SerialManager {
      * Closes the serial connection.
      */
     closeConnection() {
-        if (this.reconnectTimeout) {
-            clearTimeout(this.reconnectTimeout)
+        if (this.closePromise) {
+            return this.closePromise
         }
-
-        if (this.serialPort && this.serialPort.isOpen) {
-            this.serialPort.close(() => {
-                this.isConnected = false
+        this.closed = true
+        this.isConnected = false
+        clearTimeout(this.reconnectTimeout)
+        this.reconnectTimeout = null
+        this.closePromise = new Promise((resolve) => {
+            this.finishClose = () => {
+                const port = this.serialPort
+                this.serialPort = null
+                port?.removeAllListeners?.()
+                port?.on('error', () => {}) // Ignore late errors from a retired handle.
+                this.finishClose = null
                 this.logger.info('Serial connection closed')
+                resolve()
+            }
+            if (!this.serialPort?.opening) {
+                this.closePort()
+            }
+            // An in-flight open cannot be cancelled; the open/error handlers
+            // close it as soon as the driver completes, without reconnecting.
+        })
+        return this.closePromise
+    }
+
+    closePort() {
+        if (this.serialPort?.isOpen) {
+            this.serialPort.close((error) => {
+                if (error) {
+                    this.logger.error(`Serial close failed: ${error}`)
+                }
+                this.finishClose?.()
             })
+        } else {
+            this.finishClose?.()
         }
     }
 

@@ -71,6 +71,8 @@ class SocketHandler {
             this.logger.error(`MQTT publication failed: ${error}`),
         )
         this.frames = []
+        this.closed = false
+        this.generation = 0
         this.processing = null
         this.maxPendingFrames = 128
         this.logger = logger
@@ -374,7 +376,14 @@ class SocketHandler {
         }
     }
 
+    close() {
+        this.closed = true
+        this.publications.stop()
+        this.resetConnection()
+    }
+
     resetConnection() {
+        this.generation++
         this.decoder.reset()
         this.frames.length = 0
         this.telenot.mqttHandler.markPanelUnavailable?.()
@@ -385,6 +394,9 @@ class SocketHandler {
      * @param {Buffer} data - The raw data received from the socket.
      */
     handleData(data) {
+        if (this.closed) {
+            return Promise.resolve()
+        }
         if (!this.socketManager.getConnectionStatus()) {
             this.logger.error('Attempted to handle data on a closed socket')
             return Promise.resolve()
@@ -402,6 +414,7 @@ class SocketHandler {
                 return
             }
             this.frames.push(frame)
+            this.telenot.mqttHandler.markPanelTraffic?.()
         })
         if (overflow) {
             this.resetConnection()
@@ -412,20 +425,28 @@ class SocketHandler {
         if (!this.processing) {
             this.processing = this.processFrames().finally(() => {
                 this.processing = null
-                this.socketManager.resumeReading?.()
+                if (!this.closed) {
+                    this.socketManager.resumeReading?.()
+                    if (this.frames.length) {
+                        this.handleData(Buffer.alloc(0))
+                    }
+                }
             })
         }
         return this.processing
     }
 
     async processFrames() {
-        while (this.frames.length) {
+        while (!this.closed && this.frames.length) {
             const frame = this.frames.shift()
+            const generation = this.generation
             try {
-                this.telenot.mqttHandler.markPanelTraffic?.()
                 // Every validated frame has historically received this ACK,
                 // including valid unknown frames. MQTT never delays it.
                 await this.socketManager.sendData(CONF_ACK)
+                if (this.closed || generation !== this.generation) {
+                    continue
+                }
                 await this.parseData(frame.toString('hex'), frame)
             } catch (error) {
                 this.logger.error(`Error handling data: ${error}`)

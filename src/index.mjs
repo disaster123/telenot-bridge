@@ -18,26 +18,17 @@ let logger
  *
  * @throws {Error} if MQTT connection fails
  */
-async function setupHomeAssistant() {
-    const mqtt = new MqttHandler(logger)
-
-    try {
-        await mqtt.initialize()
-        logger.info('Starting Home Assistant discovery...')
-
-        const discovery = new HomeAssistantDiscovery(logger, mqtt)
-        const sensors = [
-            ...config.Telenot.SICHERUNGSBEREICH.positions,
-            ...config.Telenot.SICHERUNGSBEREICH2.positions,
-            ...config.Telenot.MELDEBEREICHE.positions,
-            ...config.Telenot.MELDEGRUPPEN.positions,
-        ]
-
-        await discovery.publishDiscoveryMessages(sensors)
-        logger.info(`Published discovery for ${sensors.length} sensors`)
-    } finally {
-        await mqtt.close()
-    }
+async function setupHomeAssistant(mqtt) {
+    logger.info('Starting Home Assistant discovery...')
+    const discovery = new HomeAssistantDiscovery(logger, mqtt)
+    const sensors = [
+        ...config.Telenot.SICHERUNGSBEREICH.positions,
+        ...config.Telenot.SICHERUNGSBEREICH2.positions,
+        ...config.Telenot.MELDEBEREICHE.positions,
+        ...config.Telenot.MELDEGRUPPEN.positions,
+    ]
+    await discovery.publishDiscoveryMessages(sensors)
+    logger.info(`Published discovery for ${sensors.length} sensors`)
 }
 
 /**
@@ -52,33 +43,50 @@ async function setupHomeAssistant() {
 async function startApp() {
     logger = await initLogger()
 
+    let mqtt
+    let telenot
+    let shutdownPromise
+    const closeResources = async () => {
+        // Start both closes even if a serial driver is still completing open.
+        const results = await Promise.allSettled([telenot?.close(), mqtt?.close()])
+        for (const result of results) {
+            if (result.status === 'rejected') {
+                throw result.reason
+            }
+        }
+    }
+    const shutdown = () => {
+        if (!shutdownPromise) {
+            logger.info('Shutting down...')
+            shutdownPromise = closeResources()
+                .then(() => process.exit(0))
+                .catch((error) => {
+                    logger.error('Shutdown failed:', error)
+                    process.exit(1)
+                })
+        }
+        return shutdownPromise
+    }
+    process.on('SIGINT', shutdown)
+    process.on('SIGTERM', shutdown)
+
     try {
+        mqtt = new MqttHandler(logger)
+        await mqtt.initialize()
         if (config.homeassistant_autodiscovery) {
-            await setupHomeAssistant()
+            await setupHomeAssistant(mqtt)
             await new Promise((resolve) => setTimeout(resolve, 1000))
         }
 
-        const mqtt = new MqttHandler(logger)
-        await mqtt.initialize()
-
-        const telenot = new Telenot(logger, mqtt)
+        telenot = new Telenot(logger, mqtt)
         mqtt.setTelenotInstance(telenot)
         await telenot.init()
-
-        // Shutdown handling
-        const shutdown = async () => {
-            logger.info('Shutting down...')
-            await mqtt.close()
-            process.exit(0)
-        }
-
-        process.on('SIGINT', shutdown)
-        process.on('SIGTERM', shutdown)
 
         // Keep alive
         await new Promise(() => {})
     } catch (error) {
         logger.error('Startup failed:', error)
+        await closeResources()
         process.exit(1)
     }
 }

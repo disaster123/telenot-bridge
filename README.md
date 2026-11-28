@@ -227,3 +227,16 @@ by content area. The validated frame queue holds at most 128 frames, pauses the
 transport at half capacity, and requests transport recovery on overflow instead
 of silently acknowledging discarded frames. MQTT startup fails on the first
 connection failure; after startup, mqtt.js alone owns automatic broker reconnects.
+
+Shutdown stops panel work, transport retries and the availability watchdog, closes
+the serial/TCP handle, and explicitly publishes retained `offline` before graceful
+MQTT disconnect. An unavailable broker or stalled shutdown callback falls back to
+forced MQTT close after five seconds. TCP recovery also retains its data callbacks
+and retries on one timer, disposing the previous socket before creating another.
+
+Serial recovery retries the configured device path indefinitely. USB replugging
+can change that path; use a stable device identity where available. A Docker
+container's device mapping may still refer to a removed device after replugging;
+the bridge cannot repair the host/container mapping and the container may need to
+be recreated. No hardware or private installation configuration is needed for the
+test suite: Jest uses the public example configuration.

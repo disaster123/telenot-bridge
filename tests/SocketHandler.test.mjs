@@ -533,6 +533,25 @@ describe('SocketHandler', () => {
         expect(mockSocketManager.sendData).not.toHaveBeenCalled()
     })
 
+    it('F11 discards queued frames and late ACK callbacks on shutdown', async () => {
+        let release
+        mockSocketManager.sendData.mockImplementationOnce(
+            () =>
+                new Promise((resolve) => {
+                    release = resolve
+                }),
+        )
+        const frame = completeFrame('682c2c68730205020005320161')
+        const processing = socketHandler.handleData(Buffer.concat([frame, frame]))
+        socketHandler.close()
+        release()
+        await processing
+        await socketHandler.handleData(frame)
+        expect(mockTelenot.mqttHandler.publish).not.toHaveBeenCalled()
+        expect(socketHandler.frames).toHaveLength(0)
+        expect(mockSocketManager.sendData).toHaveBeenCalledTimes(1)
+    })
+
     describe('handleData', () => {
         it('should handle error when socket is closed', async () => {
             mockSocketManager.getConnectionStatus.mockReturnValue(false)

@@ -216,3 +216,100 @@ it('F09 bounds queued publications and delivers the latest observation on reconn
     ).toEqual(['latest-9999'])
     expect(success).toHaveBeenCalledTimes(1)
 })
+
+describe('F11 MQTT shutdown', () => {
+    it('publishes retained offline before graceful end, cancels watchdog and is idempotent', async () => {
+        await start()
+        handler.markPanelTraffic()
+        await handler.flushPublication(`${config.Connection.mqttConfig.publishTopic}/status`)
+        const events = []
+        client.publish.mockImplementation((topic, value, options, callback) => {
+            events.push([value, options])
+            callback?.()
+        })
+        client.end.mockImplementation((force, callback) => {
+            events.push(['end', force])
+            callback?.()
+        })
+        const closed = handler.close()
+        expect(handler.close()).toBe(closed)
+        await closed
+        expect(events).toEqual([
+            ['offline', { retain: true, qos: 1 }],
+            ['end', false],
+        ])
+        expect(jest.getTimerCount()).toBe(0)
+        client.emit('close')
+        client.emit('connect')
+        handler.markPanelTraffic()
+        expect(jest.getTimerCount()).toBe(0)
+        expect(handler.isConnected()).toBe(false)
+        await expect(handler.publish('test', 'ignored')).rejects.toThrow('closed')
+    })
+    it('ends a disconnected client and rejects pending startup when closed', async () => {
+        const ready = handler.initialize()
+        const failure = expect(ready).rejects.toThrow('closed before startup')
+        await handler.close()
+        await failure
+        expect(client.end).toHaveBeenCalledWith(true, expect.any(Function))
+        expect(jest.getTimerCount()).toBe(0)
+    })
+    it('bounds shutdown if the offline publication callback never returns', async () => {
+        await start()
+        client.publish.mockImplementation(() => {})
+        client.stream = { destroy: jest.fn() }
+        const closed = handler.close()
+        await jest.advanceTimersByTimeAsync(5000)
+        await closed
+        expect(client.end).toHaveBeenCalledWith(true)
+        expect(logger.error).toHaveBeenCalledWith(expect.stringContaining('shutdown timed out'))
+        expect(client.stream.destroy).toHaveBeenCalledTimes(1)
+        expect(jest.getTimerCount()).toBe(0)
+    })
+    it('releases in-flight publications on broker disconnect and ignores late callbacks', async () => {
+        await start()
+        let staleCallback
+        client.publish.mockImplementationOnce((topic, message, options, callback) => {
+            staleCallback = callback
+        })
+        const pending = handler.publish('sensor', 'old', { retain: true })
+        const failure = expect(pending).rejects.toThrow('connection lost')
+        client.connected = false
+        client.emit('offline')
+        await failure
+        client.connected = true
+        handler.queuePublish('sensor', 'latest', { retain: true })
+        client.emit('connect')
+        await handler.flushPublication('sensor')
+        staleCallback()
+        expect(handler.latestPublications.get('sensor').message).toBe('latest')
+        expect(handler.mqttPublisher.pending.size).toBe(0)
+        await handler.close()
+    })
+})
+
+it('F05/F09 registers complete snapshots immediately while older MQTT writes are pending', async () => {
+    const { default: StateManager } = await import('../src/services/telenot/StateManager.mjs')
+    await start()
+    await handler.flushPublication(`${config.Connection.mqttConfig.publishTopic}/status`)
+    const manager = new StateManager(logger, handler)
+    const content = { positions: [{ name: 'sensor', topic: 'sensor', hex: '00' }] }
+    let release
+    client.publish.mockImplementationOnce((topic, message, options, callback) => {
+        release = callback
+    })
+    await manager.handleStateChange(new Map([[0, 1]]), 'test', content)
+    await manager.handleStateChange(new Map([[0, 0]]), 'test', content)
+    expect(manager.latestObservedStates.get('sensor')).toBe('OFF')
+    expect(JSON.parse(handler.latestPublications.get('sensor').message).state).toBe('OFF')
+    expect(manager.lastPublishedStates.has('sensor')).toBe(false)
+    release()
+    await handler.flushPublication('sensor')
+    expect(manager.lastPublishedStates.get('sensor')).toBe('OFF')
+    expect(
+        client.publish.mock.calls
+            .filter(([topic]) => topic === 'sensor')
+            .map(([, message]) => JSON.parse(message).state),
+    ).toEqual(['ON', 'OFF'])
+    await handler.close()
+})

@@ -18,9 +18,10 @@ class SocketManager {
         this.logger = logger
         this.config = config
         this.socket = null
+        this.closed = false
+        this.connectionCallbacks = {}
         this.isConnected = false
         this.reconnectAttempts = 0
-        this.maxReconnectAttempts = 5
         this.reconnectInterval = 5000 // 5 seconds
         this.reconnectTimeout = null // Store the timeout handle for reconnection
     }
@@ -33,68 +34,76 @@ class SocketManager {
      * @returns {net.Socket} The created socket.
      */
     createConnection(onData = () => {}, onError = () => {}, onClose = () => {}) {
+        this.closed = false
+        this.connectionCallbacks = { onData, onError, onClose }
+        this.disposeSocket()
         const socket = new net.Socket()
+        this.socket = socket
         const { port, host } = this.config.Connection.telnetConfig
-
-        socket.connect(port, host, () => {
-            this.logger.info(`Connected to TCP converter at ${host}:${port}`)
-            this.isConnected = true
-            this.reconnectAttempts = 0
-        })
-
         socket.on('data', onData)
         socket.on('error', (error) => {
+            if (this.closed || this.socket !== socket) {
+                return
+            }
             this.isConnected = false
             onError(error)
             this.handleReconnect()
         })
         socket.on('close', () => {
+            if (this.closed || this.socket !== socket) {
+                return
+            }
             this.isConnected = false
             onClose()
             this.handleReconnect()
         })
-
         socket.setTimeout(15000)
         socket.on('timeout', () => {
+            if (this.closed || this.socket !== socket) {
+                return
+            }
             this.logger.warn('Socket connection timed out. Ending connection...')
-            this.isConnected = false
-            socket.end()
+            onClose()
             this.handleReconnect()
         })
-
-        this.socket = socket
+        socket.connect(port, host, () => {
+            if (this.closed || this.socket !== socket) {
+                return
+            }
+            this.logger.info(`Connected to TCP converter at ${host}:${port}`)
+            this.isConnected = true
+            this.reconnectAttempts = 0
+        })
         return socket
     }
 
-    /**
-     * Handles reconnection attempts.
-     * @private
-     */
-    handleReconnect() {
-        if (this.reconnectAttempts < this.maxReconnectAttempts) {
-            this.reconnectAttempts++
-            this.logger.info(
-                `Attempting to reconnect (${this.reconnectAttempts}/${this.maxReconnectAttempts})...`,
-            )
-
-            // Clear any existing timeout before setting a new one
-            if (this.reconnectTimeout) {
-                clearTimeout(this.reconnectTimeout)
+    disposeSocket() {
+        const socket = this.socket
+        this.socket = null
+        if (socket) {
+            socket.removeAllListeners()
+            socket.on('error', () => {})
+            if (!socket.destroyed) {
+                socket.destroy()
             }
-
-            // Store the timeout handle
-            this.reconnectTimeout = setTimeout(() => {
-                this.createConnection(
-                    () => {},
-                    () => {},
-                    () => {},
-                )
-            }, this.reconnectInterval)
-        } else {
-            this.logger.error(
-                'Max reconnection attempts reached. Please check the connection manually.',
-            )
         }
+    }
+
+    handleReconnect() {
+        if (this.closed || this.reconnectTimeout) {
+            return
+        }
+        this.isConnected = false
+        this.disposeSocket()
+        this.reconnectAttempts++
+        this.logger.info(`Attempting to reconnect (${this.reconnectAttempts})...`)
+        this.reconnectTimeout = setTimeout(() => {
+            this.reconnectTimeout = null
+            if (!this.closed) {
+                const { onData, onError, onClose } = this.connectionCallbacks
+                this.createConnection(onData, onError, onClose)
+            }
+        }, this.reconnectInterval)
     }
 
     pauseReading() {
@@ -141,16 +150,12 @@ class SocketManager {
      * Closes the socket connection.
      */
     closeConnection() {
-        // Clear reconnect timeout if it exists
-        if (this.reconnectTimeout) {
-            clearTimeout(this.reconnectTimeout)
-        }
-
-        if (this.socket && !this.socket.destroyed) {
-            this.socket.destroy()
-            this.isConnected = false
-            this.logger.info('Socket connection closed')
-        }
+        this.closed = true
+        clearTimeout(this.reconnectTimeout)
+        this.reconnectTimeout = null
+        this.isConnected = false
+        this.disposeSocket()
+        this.logger.info('Socket connection closed')
     }
 
     /**

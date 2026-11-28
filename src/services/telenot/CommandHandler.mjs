@@ -63,7 +63,9 @@ class CommandHandler {
                     command === 'ARM_NIGHT' ? ' [Virtual Night Mode]' : ''
                 }`,
             )
-            action()
+            Promise.resolve(action()).catch((error) =>
+                this.logger.error(`Command failed: ${error}`),
+            )
             return true
         } else {
             this.logger.verbose(`Unknown command: ${command}`)

@@ -12,6 +12,8 @@ class MqttHandler {
      */
     constructor(logger) {
         this.mqttClient = null
+        this.closing = false
+        this.closePromise = null
         this.logger = logger
         this._isConnected = false
         this.telenot = null
@@ -37,12 +39,16 @@ class MqttHandler {
     // mqtt.js owns reconnects for this one client. Startup rejects on the first
     // connection error; a running client keeps retrying after a broker outage.
     connect() {
+        if (this.closing) {
+            return Promise.reject(new Error('MQTT handler is closed'))
+        }
         if (this.connectionPromise) {
             return this.connectionPromise
         }
         const { broker, port, clientId, username, password, publishTopic } =
             config.Connection.mqttConfig
         this.connectionPromise = new Promise((resolve, reject) => {
+            this.rejectConnection = reject
             let connectedOnce = false
             this.mqttClient = mqtt.connect(`${broker}:${port}`, {
                 clientId,
@@ -68,6 +74,9 @@ class MqttHandler {
                 }
             })
             this.mqttClient.on('connect', () => {
+                if (this.closing) {
+                    return
+                }
                 this._isConnected = true
                 connectedOnce = true
                 this.logger.info('Connected to MQTT broker')
@@ -87,7 +96,8 @@ class MqttHandler {
             })
             this.mqttClient.on('error', (error) => {
                 this.logger.error('Connection to MQTT broker failed', error)
-                if (!connectedOnce) {
+                if (!connectedOnce && !this.closing) {
+                    this.closing = true
                     this.mqttClient.end(true)
                     reject(error)
                 }
@@ -95,8 +105,10 @@ class MqttHandler {
             for (const event of ['close', 'offline']) {
                 this.mqttClient.on(event, () => {
                     this._isConnected = false
+                    this.mqttPublisher.cancelPending(new Error('MQTT connection lost'))
                     this.logger.info(`MQTT connection ${event}`)
-                    if (!connectedOnce) {
+                    if (!connectedOnce && !this.closing) {
+                        this.closing = true
                         this.mqttClient.end(true)
                         reject(new Error('MQTT connection closed before startup completed'))
                     }
@@ -108,6 +120,9 @@ class MqttHandler {
     }
 
     markPanelTraffic() {
+        if (this.closing) {
+            return
+        }
         this.panelDeadline = Date.now() + this.panelTrafficTimeoutMs
         clearTimeout(this.panelTimer)
         this.panelTimer = setTimeout(() => this.markPanelUnavailable(), this.panelTrafficTimeoutMs)
@@ -123,6 +138,9 @@ class MqttHandler {
     }
 
     updateAvailability(force = false) {
+        if (this.closing) {
+            return
+        }
         const topic = `${config.Connection.mqttConfig.publishTopic}/status`
         const state = this.isConnected() && Date.now() < this.panelDeadline ? 'online' : 'offline'
         if (!force && this.lastAvailability === state) {
@@ -197,6 +215,9 @@ class MqttHandler {
      * @returns {Promise<void>}
      */
     publish(topic, message, options = {}) {
+        if (this.closing) {
+            return Promise.reject(new Error('MQTT handler is closed'))
+        }
         if (!options.retain) {
             return this.mqttPublisher.publish(topic, message, options)
         }
@@ -222,6 +243,9 @@ class MqttHandler {
     }
 
     queuePublish(topic, message, options, onSuccess = () => {}, onError = () => {}) {
+        if (this.closing) {
+            return
+        }
         const entry = this.observePublication(topic, message, options)
         entry.onSuccess = onSuccess
         entry.onError = onError
@@ -243,8 +267,9 @@ class MqttHandler {
         if (entry.running) {
             return entry.running
         }
+        let failed = false
         entry.running = (async () => {
-            while (entry.published !== entry.version) {
+            while (!this.closing && entry.published !== entry.version) {
                 const version = entry.version
                 await this.mqttPublisher.publish(topic, entry.message, entry.options)
                 entry.published = version
@@ -252,9 +277,19 @@ class MqttHandler {
                     entry.onSuccess?.()
                 }
             }
-        })().finally(() => {
-            entry.running = null
-        })
+        })()
+            .catch((error) => {
+                failed = true
+                throw error
+            })
+            .finally(() => {
+                entry.running = null
+                if (!failed && !this.closing && entry.published !== entry.version) {
+                    this.flushPublication(topic).catch((error) =>
+                        this.logger.error(`Retry failed: ${error}`),
+                    )
+                }
+            })
         return entry.running
     }
 
@@ -309,12 +344,68 @@ class MqttHandler {
      * Closes the MQTT connection.
      * @returns {Promise<void>}
      */
-    async close() {
-        this.logger.info('Closing MQTT connection')
-        if (this.mqttClient && this.mqttClient.connected) {
-            await new Promise((resolve) => this.mqttClient.end(false, resolve))
+    close() {
+        if (this.closePromise) {
+            return this.closePromise
         }
-        this._isConnected = false
+        this.closing = true
+        this.rejectConnection?.(new Error('MQTT handler closed before startup completed'))
+        this.mqttPublisher?.cancelPending(new Error('MQTT handler closed'))
+        this.panelDeadline = 0
+        clearTimeout(this.panelTimer)
+        this.panelTimer = null
+        this.removeAllListeners()
+        this.closePromise = this.disconnect()
+        return this.closePromise
+    }
+
+    async disconnect() {
+        this.logger.info('Closing MQTT connection')
+        const client = this.mqttClient
+        if (!client) {
+            return
+        }
+        // Prevent new automatic reconnects during the bounded graceful close.
+        if (client.options) {
+            client.options.reconnectPeriod = 0
+        }
+        let timer
+        try {
+            await new Promise((resolve, reject) => {
+                timer = setTimeout(() => reject(new Error('MQTT shutdown timed out')), 5000)
+                const end = () => client.end(false, resolve)
+                if (client.connected) {
+                    // Bypass the normal state queue: already-issued writes precede
+                    // this final offline value, and closing prevents further writes.
+                    client.publish(
+                        `${config.Connection.mqttConfig.publishTopic}/status`,
+                        'offline',
+                        { retain: true, qos: 1 },
+                        (error) => {
+                            if (error) {
+                                reject(error)
+                            } else {
+                                end()
+                            }
+                        },
+                    )
+                } else {
+                    client.end(true, resolve)
+                }
+            })
+        } catch (error) {
+            this.logger.error(`MQTT graceful close failed: ${error}`)
+            client.end(true)
+            // mqtt.js ignores a second end() while a graceful end is pending.
+            // Destroying the transport also bounds that case.
+            client.stream?.destroy()
+        } finally {
+            clearTimeout(timer)
+            this._isConnected = false
+            this.latestPublications.clear()
+            client.removeAllListeners()
+            client.on('error', () => {})
+        }
     }
 }
 
