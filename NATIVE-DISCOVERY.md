@@ -276,3 +276,10 @@ scans invalidate such stale scalar values; they do not delete topics. Only the
 unchanged authoritative occupancy gate permits zero-byte cleanup. Journal entries
 remain until all JSON/scalar tombstones and the final inventory are acknowledged.
 Old schema-1 inventories without `scalarPoints` remain readable.
+
+## F18 ACK diagnostics
+
+Normal confirmation ACKs are routine traffic and produce no warning. NAKs,
+unsupported control functions and embedded 0x11 errors still use native warning
+diagnostics. Error diagnostics contain only the error code and device byte; they
+do not resolve an ambiguous query/control transaction or change retry behavior.

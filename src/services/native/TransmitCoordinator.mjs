@@ -1,4 +1,4 @@
-import { ACK } from './Protocol.mjs'
+import { ACK, addressHex } from './Protocol.mjs'
 
 // One owner for every native-mode transport write. Controls retain their historical
 // immediate-send semantics, but reserve a response window from discovery.
@@ -25,9 +25,15 @@ export default class TransmitCoordinator {
     }
 
     respond(packet, discovery) {
+        for (const error of packet.records?.filter(record => record.kind === 'error') ?? []) {
+            this.diagnose(`panel-error code=${addressHex(error.code).slice(2)} device=${addressHex(error.device).slice(2)}`)
+        }
         if (packet.kind === 'ack' || packet.kind === 'nak') {
-            // ACK/NAK never opens a discovery send slot and is never ACKed back.
-            this.diagnose(packet.kind)
+            // Normal ACKs are routine traffic, not diagnostics. Embedded errors
+            // and NAKs remain visible without resolving an ambiguous transaction.
+            if (packet.kind === 'nak') {
+                this.diagnose('nak')
+            }
             return Promise.resolve()
         }
         let bytes = ACK

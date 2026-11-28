@@ -55,3 +55,18 @@ it('AP10 releases a hung old-transport write on reset and ignores its late compl
     expect(transport.sendData).toHaveBeenCalledTimes(2)
     c.close()
 })
+
+it('F18 keeps normal ACKs quiet while preserving NAK and embedded error diagnostics', async () => {
+    const diagnose = jest.fn()
+    const transport = {getConnectionStatus: () => true, sendData: jest.fn().mockResolvedValue()}
+    const c = new Coordinator(transport, {diagnose})
+    const discovery = {nextRequest: jest.fn()}
+    for (let i = 0; i < 5; i++) await c.respond(parseFrame(ACK), discovery)
+    expect(diagnose).not.toHaveBeenCalled()
+    await c.respond(parseFrame(encodeFrame([0, 2, 2, 0x11, 0, 0x18])), discovery)
+    expect(diagnose).toHaveBeenCalledWith('panel-error code=18 device=00')
+    await c.respond(parseFrame(encodeFrame([1, 2])), discovery)
+    expect(diagnose).toHaveBeenCalledWith('nak')
+    expect(transport.sendData).not.toHaveBeenCalled()
+    expect(discovery.nextRequest).not.toHaveBeenCalled()
+})
