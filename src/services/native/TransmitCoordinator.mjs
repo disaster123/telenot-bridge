@@ -1,0 +1,93 @@
+import { ACK } from './Protocol.mjs'
+
+// One owner for every native-mode transport write. Controls retain their historical
+// immediate-send semantics, but reserve a response window from discovery.
+export default class TransmitCoordinator {
+    constructor(transport, { now = Date.now, diagnose = () => {}, onControl = () => {} } = {}) {
+        this.transport = transport
+        this.now = now
+        this.diagnose = diagnose
+        this.onControl = onControl
+        this.queue = []
+        this.writing = false
+        this.generation = 0
+        this.blockedUntil = 0
+        this.closed = false
+    }
+
+    control(bytes) {
+        if (this.closed || !this.transport.getConnectionStatus()) {
+            return Promise.reject(new Error('Transport unavailable'))
+        }
+        this.onControl()
+        this.blockedUntil = this.now() + 4000
+        return this.write(bytes, true)
+    }
+
+    respond(packet, discovery) {
+        if (packet.kind === 'ack' || packet.kind === 'nak') {
+            // ACK/NAK never opens a discovery send slot and is never ACKed back.
+            this.diagnose(packet.kind)
+            return Promise.resolve()
+        }
+        let bytes = ACK
+        if (packet.poll && this.now() >= this.blockedUntil && !this.queue.some((q) => q.control)) {
+            bytes = discovery?.nextRequest(this.now()) ?? ACK
+        } else if (packet.kind === 'unknown' || packet.kind === 'poll' && !packet.poll) {
+            this.diagnose('unsupported-control')
+        }
+        return this.write(bytes)
+    }
+
+    write(bytes, control = false) {
+        if (this.closed || this.queue.length >= 128) {
+            return Promise.reject(new Error('Transmit queue closed or full'))
+        }
+        return new Promise((resolve, reject) => {
+            const entry = { bytes, control, resolve, reject, generation: this.generation }
+            // Never reorder an already selected poll response; it owns that poll slot.
+            this.queue.push(entry)
+            this.drain()
+        })
+    }
+
+    async drain() {
+        if (this.writing) {
+            return
+        }
+        this.writing = true
+        while (this.queue.length) {
+            const entry = this.queue.shift()
+            if (entry.generation !== this.generation || this.closed) {
+                entry.reject(new Error('Transport generation changed'))
+                continue
+            }
+            try {
+                if (entry.control) {
+                    this.blockedUntil = this.now() + 4000
+                }
+                await this.transport.sendData(entry.bytes)
+                if (entry.generation !== this.generation) {
+                    throw new Error('Transport generation changed')
+                }
+                entry.resolve()
+            } catch (error) {
+                entry.reject(error)
+            }
+        }
+        this.writing = false
+    }
+
+    reset() {
+        this.generation++
+        this.blockedUntil = 0
+        for (const entry of this.queue.splice(0)) {
+            entry.reject(new Error('Transport generation changed'))
+        }
+    }
+
+    close() {
+        this.closed = true
+        this.reset()
+    }
+}

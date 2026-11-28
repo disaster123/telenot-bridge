@@ -1,0 +1,39 @@
+import { jest, describe, it, expect } from '@jest/globals'
+import Coordinator from '../src/services/native/TransmitCoordinator.mjs'
+import { ACK, parseFrame, encodeQuery, encodeFrame } from '../src/services/native/Protocol.mjs'
+const poll = parseFrame(encodeFrame([0x40, 2]))
+describe('native transmit owner', () => {
+    it('replaces only a genuine poll ACK, and ignores ACK/NAK as send slots', async () => {
+        const transport = { sendData: jest.fn().mockResolvedValue(), getConnectionStatus: () => true }
+        const c = new Coordinator(transport)
+        const discovery = { nextRequest: jest.fn(() => encodeQuery()) }
+        await c.respond(parseFrame(encodeFrame([0x73, 2])), discovery)
+        expect(transport.sendData).toHaveBeenLastCalledWith(ACK)
+        await c.respond(parseFrame(ACK), discovery)
+        await c.respond(parseFrame(encodeFrame([1, 2])), discovery)
+        expect(discovery.nextRequest).not.toHaveBeenCalled()
+        await c.respond(poll, discovery)
+        expect(transport.sendData).toHaveBeenLastCalledWith(encodeQuery())
+        expect(transport.sendData).toHaveBeenCalledTimes(2)
+    })
+    it('serializes writes and gives immediate controls an exclusive response window', async () => {
+        let finish
+        let now = 0
+        const transport = { sendData: jest.fn().mockImplementationOnce(() => new Promise(r => {finish = r}))
+            .mockResolvedValue(), getConnectionStatus: () => true }
+        const preempt = jest.fn()
+        const c = new Coordinator(transport, { now: () => now, onControl: preempt })
+        const discovery = { nextRequest: jest.fn(() => encodeQuery()) }
+        const first = c.respond(poll, discovery)
+        const second = c.control(Buffer.from([1]))
+        expect(transport.sendData).toHaveBeenCalledTimes(1)
+        finish()
+        await Promise.all([first, second])
+        await c.respond(poll, discovery)
+        expect(transport.sendData).toHaveBeenLastCalledWith(ACK)
+        expect(preempt).toHaveBeenCalledTimes(1)
+        now = 4001
+        await c.respond(poll, discovery)
+        expect(discovery.nextRequest).toHaveBeenCalledTimes(2)
+    })
+})
