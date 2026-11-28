@@ -20,6 +20,7 @@ class MqttHandler {
         this.mqttPublisher = null
         this.messageListeners = []
         this.subscriptions = new Set()
+        this.connectionSubscriptions = new Map()
         this.latestPublications = new Map()
         this.panelDeadline = 0
         this.panelTimer = null
@@ -77,6 +78,7 @@ class MqttHandler {
                 if (this.closing) {
                     return
                 }
+                this.connectionSubscriptions = new Map()
                 this._isConnected = true
                 connectedOnce = true
                 this.logger.info('Connected to MQTT broker')
@@ -173,11 +175,11 @@ class MqttHandler {
     async subscribeToCommandTopic() {
         const commandTopic = config.Connection.mqttConfig.commandTopic
         try {
-            await this.subscribe(commandTopic)
             if (!this.commandListener) {
                 this.commandListener = (topic, message) => this.handleCommand(topic, message)
                 this.onMessage(this.commandListener)
             }
+            await this.subscribe(commandTopic)
         } catch (err) {
             this.logger.error(`Failed to subscribe to command topic: ${err}`)
         }
@@ -190,7 +192,11 @@ class MqttHandler {
      */
     subscribe(topic) {
         this.subscriptions.add(topic)
-        return new Promise((resolve, reject) => {
+        const subscriptions = this.connectionSubscriptions
+        if (subscriptions.has(topic)) {
+            return subscriptions.get(topic)
+        }
+        const subscription = new Promise((resolve, reject) => {
             if (!this.isConnected()) {
                 reject(new Error('Not connected to MQTT broker'))
                 return
@@ -205,6 +211,9 @@ class MqttHandler {
                 }
             })
         })
+        subscriptions.set(topic, subscription)
+        subscription.catch(() => subscriptions.delete(topic))
+        return subscription
     }
 
     /**

@@ -77,12 +77,6 @@ class Telenot {
     async setupConnections() {
         const { publishTopic, commandTopic } = config.Connection.mqttConfig
 
-        // Setup MQTT
-        await Promise.all([
-            this.mqttHandler.subscribe(publishTopic),
-            this.mqttHandler.subscribe(commandTopic),
-        ])
-
         // Setup MQTT message handlers
         this.mqttHandler.removeAllListeners()
         this.mqttHandler.onMessage((topic, msg) => {
@@ -95,6 +89,12 @@ class Telenot {
                 this.commandHandler.handleCommand(msg)
             }
         })
+
+        // Setup MQTT
+        await Promise.all([
+            this.mqttHandler.subscribe(publishTopic),
+            this.mqttHandler.subscribe(commandTopic),
+        ])
 
         // Setup Socket
         this.socketManager.createConnection(

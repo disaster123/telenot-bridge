@@ -313,3 +313,54 @@ it('F05/F09 registers complete snapshots immediately while older MQTT writes are
     ).toEqual(['ON', 'OFF'])
     await handler.close()
 })
+
+it('F13 subscribes once per connection through panel initialization without losing callbacks', async () => {
+    const { default: Telenot } = await import('../src/services/telenot/TelenotService.mjs')
+    await start()
+    const commandTopic = config.Connection.mqttConfig.commandTopic
+    const panel = new Telenot(logger, handler)
+    panel.socketManager.createConnection = jest.fn()
+    panel.stateManager.publishAlarmState = jest.fn().mockResolvedValue()
+    const command = jest.spyOn(panel.commandHandler, 'handleCommand').mockImplementation(() => {})
+    handler.setTelenotInstance(panel)
+    await panel.init()
+    const other = jest.fn()
+    handler.onMessage(other)
+    for (let connection = 1; connection <= 3; connection++) {
+        await Promise.all([handler.subscribe(commandTopic), handler.subscribe(commandTopic)])
+        expect(
+            client.subscribe.mock.calls.filter(([topic]) => topic === commandTopic),
+        ).toHaveLength(connection)
+        client.emit('message', commandTopic, Buffer.from('arm'))
+        expect(command).toHaveBeenCalledTimes(connection)
+        expect(other).toHaveBeenCalledTimes(connection)
+        client.connected = false
+        client.emit('offline')
+        client.connected = true
+        client.emit('connect')
+    }
+    await handler.close()
+})
+
+it('F13 shares pending subscriptions, installs command callbacks before SUBACK and retries failures', async () => {
+    await start()
+    let acknowledge
+    client.subscribe.mockImplementation((topic, callback) => {
+        acknowledge = callback
+    })
+    const first = handler.subscribe('pending')
+    expect(handler.subscribe('pending')).toBe(first)
+    acknowledge(new Error('denied'))
+    await expect(first).rejects.toThrow('denied')
+    const retry = handler.subscribe('pending')
+    acknowledge()
+    await retry
+    handler.removeAllListeners()
+    const command = jest.fn()
+    handler.setTelenotInstance({ handleCommandMessage: command })
+    const ready = handler.subscribeToCommandTopic()
+    client.emit('message', config.Connection.mqttConfig.commandTopic, Buffer.from('arm'))
+    expect(command).toHaveBeenCalledTimes(1)
+    await ready
+    await handler.close()
+})
