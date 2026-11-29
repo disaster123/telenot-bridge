@@ -721,3 +721,24 @@ it('AP12 preserves bounded latest-value coalescing under a large native update b
     expect(handler.mqttPublisher.pending.size).toBe(0)
     await handler.close()
 })
+
+it('F1 rejects retained command replays before every listener across reconnect, but preserves live commands', async () => {
+    await start()
+    const command = jest.fn()
+    const listener = jest.fn()
+    handler.setTelenotInstance({commandHandler: {handleCommand: command}})
+    handler.onMessage(listener)
+    const topic = config.Connection.mqttConfig.commandTopic
+    for (let connection = 0; connection < 3; connection++) {
+        for (const payload of ['DISARM', 'ARM_HOME', 'ARM_AWAY', 'ARM_NIGHT', 'RESET']) {
+            client.emit('message', topic, Buffer.from(payload), {retain: true})
+        }
+        expect(command).toHaveBeenCalledTimes(connection)
+        expect(listener).toHaveBeenCalledTimes(connection)
+        client.emit('message', topic, Buffer.from('ARM_NIGHT'), {retain: false})
+        expect(command).toHaveBeenCalledTimes(connection + 1)
+        client.connected = false; client.emit('offline')
+        client.connected = true; client.emit('connect')
+    }
+    await handler.close()
+})

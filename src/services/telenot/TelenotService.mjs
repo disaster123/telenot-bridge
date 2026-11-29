@@ -82,7 +82,7 @@ class Telenot {
 
         // Setup MQTT message handlers
         this.mqttHandler.removeAllListeners()
-        this.mqttHandler.onMessage((topic, msg) => {
+        this.mqttHandler.onMessage((topic, msg, packet) => {
             if (topic === publishTopic) {
                 this.logger.verbose('Publishing current states...')
                 this.stateManager.publishAlarmState().catch((error) => {
@@ -90,7 +90,7 @@ class Telenot {
                         this.logger.error(`State publication failed: ${error}`)
                     }
                 })
-            } else if (topic === commandTopic) {
+            } else if (topic === commandTopic && !packet?.retain) {
                 this.commandHandler.handleCommand(msg)
             }
         })

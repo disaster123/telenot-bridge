@@ -28,7 +28,7 @@ describe('typed SocketHandler', () => {
         await handler.handleData(Buffer.concat([unknown.subarray(5), unknown]))
         expect(transport.sendData).toHaveBeenCalledTimes(2)
         expect(transport.sendData).toHaveBeenLastCalledWith(ACK)
-        expect(mqtt.markPanelTraffic).toHaveBeenCalledTimes(2)
+        expect(mqtt.markPanelTraffic).not.toHaveBeenCalled()
         expect(logger.warn).toHaveBeenCalledWith('Unknown native record: type=99 bytes=1')
         expect(logger.warn.mock.calls.flat().join(' ')).not.toContain(unknown.toString('hex'))
     })

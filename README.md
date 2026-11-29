@@ -122,3 +122,10 @@ inventory dumps or captures.
 Protocol work references [carhensi/telenot-esp-bridge](https://github.com/carhensi/telenot-esp-bridge).
 Thanks to Michel Munzert for the initial application that inspired this project.
 Licensed under the [ISC License](LICENSE).
+
+MQTT command publishers must use **nonretained** publications. Retained deliveries
+(replays on subscription/reconnect) are rejected before command dispatch. MQTT
+3.1.1 can deliver a newly published retained command to an existing subscriber
+with `retain=false`; the bridge cannot detect that publisher-side misuse. Remove
+any old retained command manually using your reviewed exact command topic, and
+configure command publishers never to retain commands.

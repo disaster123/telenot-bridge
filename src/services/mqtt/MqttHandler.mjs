@@ -67,6 +67,10 @@ class MqttHandler {
             })
             this.mqttPublisher = new MqttPublisher(this.mqttClient, this.logger)
             this.mqttClient.on('message', (topic, message, packet) => {
+                if (topic === config.Connection.mqttConfig.commandTopic && packet?.retain) {
+                    this.logger.warn('Rejected retained MQTT command delivery')
+                    return
+                }
                 for (const listener of this.messageListeners) {
                     try {
                         Promise.resolve(listener(topic, message.toString(), packet)).catch((error) =>
@@ -195,7 +199,7 @@ class MqttHandler {
         const commandTopic = config.Connection.mqttConfig.commandTopic
         try {
             if (!this.commandListener) {
-                this.commandListener = (topic, message) => this.handleCommand(topic, message)
+                this.commandListener = (topic, message, packet) => this.handleCommand(topic, message, packet)
                 this.onMessage(this.commandListener)
             }
             await this.subscribe(commandTopic)
@@ -392,9 +396,9 @@ class MqttHandler {
      * @param {string} message - The command message.
      * @private
      */
-    handleCommand(topic, message) {
+    handleCommand(topic, message, packet) {
         const commandTopic = config.Connection.mqttConfig.commandTopic
-        if (topic === commandTopic) {
+        if (topic === commandTopic && !packet?.retain) {
             this.logger.info(`Received command on topic: ${commandTopic}`)
             if (this.telenot) {
                 this.telenot.commandHandler.handleCommand(message)

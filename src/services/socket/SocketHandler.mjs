@@ -1,5 +1,5 @@
 import FrameDecoder from './FrameDecoder.mjs'
-import { addressHex } from '../native/Protocol.mjs'
+import { addressHex, isSemanticPacket } from '../native/Protocol.mjs'
 
 /** Serial/TCP framing and typed record diagnostics; MQTT never blocks the wire. */
 class SocketHandler {
@@ -69,7 +69,6 @@ class SocketHandler {
                 return
             }
             this.frames.push({frame, receipt: this.telenot.native.receive()})
-            this.telenot.mqttHandler.markPanelTraffic?.()
         })
         if (overflow) {
             this.resetConnection()
@@ -99,6 +98,9 @@ class SocketHandler {
                 let packet
                 try {
                     packet = this.telenot.native.observe(frame, receipt)
+                    if (isSemanticPacket(packet)) {
+                        this.telenot.mqttHandler.markPanelTraffic?.()
+                    }
                 } catch (error) {
                     this.logger.warn(`Invalid native records: ${error.message}`)
                     packet = {kind: 'unknown', poll: false, records: []}

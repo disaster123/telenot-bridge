@@ -3,7 +3,7 @@ import NameTrafficGate from './NameTrafficGate.mjs'
 import AddressStateStore from './AddressStateStore.mjs'
 import NativePublisher from './NativePublisher.mjs'
 import TransmitCoordinator from './TransmitCoordinator.mjs'
-import { parseFrame, addressHex } from './Protocol.mjs'
+import { parseFrame, addressHex, isSemanticPacket } from './Protocol.mjs'
 
 export default class NativeRuntime {
     constructor(service, config) {
@@ -76,6 +76,9 @@ export default class NativeRuntime {
         const packet = parseFrame(frame)
         if (packet.kind === 'data' && packet.records.some(r => r.kind === 'message' && r.restart && r.device === 0)) {
             this.invalidate('panel-restart')
+        }
+        if (!isSemanticPacket(packet)) {
+            return packet
         }
         this.live = true
         this.invalidated = false
