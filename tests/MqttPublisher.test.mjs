@@ -1,6 +1,6 @@
 import { jest, describe, it, expect, beforeEach, afterEach } from '@jest/globals'
 import MqttPublisher from '../src/services/mqtt/MqttPublisher.mjs'
-import config from '../src/config/config.mjs'
+import config from '../src/config.mjs'
 
 describe('MqttPublisher', () => {
     let mockClient, mockLogger, mqttPublisher

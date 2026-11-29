@@ -59,12 +59,12 @@ export default class NativeRuntime {
                 this.traffic[query ? 'queryPolls' : 'ackPolls']++
                 this.schedule()
             }})
-        this.usesNativeAlarm = Object.keys(service.stateManager.alarmStateTopics()).length === 0
-        this.legacyConfigured = Object.values(config.Telenot ?? {}).some(c => c?.positions?.length)
     }
 
     start() {
         this.publisher.start()
+        this.removeAlarmReplay = this.service.mqttHandler.onBeforeReplay?.(() =>
+            this.service.stateManager.prepareReplay())
         this.schedule()
     }
 
@@ -209,23 +209,17 @@ export default class NativeRuntime {
         this.service.logger.info(`Native scan: generation=${this.store.generation} phase=${phase} attempts=${this.discovery.attempts} points=${points.length} known=${count('known')} blank=${count('blank')} timeout=${count('timeout')} valid=${valid} inputs=${coverage.inputs} outputs=${coverage.outputs} authoritative=${coverage.authoritative} name_errors=${count('error')} unattributed_errors=${this.discovery.errorCounts.unattributed} name_timeouts=${this.discovery.errorCounts.timeouts}`)
     }
 
-    publishAlarm() {
-        if (!this.usesNativeAlarm) {
-            return
-        }
+    alarmState() {
         const internal = this.live ? this.store.alarmState() : null
-        if (!internal) {
-            this.service.stateManager.recordAlarmState(null)
-            return
-        }
         if (internal === 'disarmed') {
             this.service.virtualStateHandler.resetVirtualModes()
         }
-        const state = this.service.virtualStateHandler.mapToExternalState(internal)
-        this.service.stateManager.recordAlarmState(state)
-        const topic = this.config.Connection.mqttConfig.stateTopic
-        this.service.mqttHandler.queuePublish(topic, state, {retain: true}, () => {},
-            error => this.service.logger.error(`Native alarm publication failed: ${error}`))
+        return internal ? this.service.virtualStateHandler.mapToExternalState(internal) : null
+    }
+
+    publishAlarm() {
+        this.service.stateManager.publishAlarmState().catch(error =>
+            this.service.logger.error(`Native alarm publication failed: ${error}`))
     }
 
     invalidate(reason) {
@@ -253,16 +247,16 @@ export default class NativeRuntime {
         this.store.reset()
         this.nameGate.reset()
         this.publisher.invalidate(this.store.generation)
-        if (this.usesNativeAlarm) {
-            this.service.stateManager.recordAlarmState(null)
-            this.service.mqttHandler.forgetPublications(this.config.Connection.mqttConfig.stateTopic)
-        }
+        // Supersede queued old-generation alarm publications immediately.
+        this.service.mqttHandler.forgetPublications?.(this.config.Connection.mqttConfig.stateTopic, true)
+        this.publishAlarm()
         this.service.logger.info(`Native scan invalidated: ${reason}`)
         this.schedule()
     }
 
     close() {
         this.closed = true
+        this.removeAlarmReplay?.()
         clearTimeout(this.updateTimer)
         clearTimeout(this.liveTimer)
         clearTimeout(this.trafficTimer)

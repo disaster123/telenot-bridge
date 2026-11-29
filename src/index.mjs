@@ -2,12 +2,7 @@ import initLogger from './utils/Logger.mjs'
 import MqttHandler from './services/mqtt/MqttHandler.mjs'
 import Telenot from './services/telenot/TelenotService.mjs'
 import HomeAssistantDiscovery from './services/homeassistant/HomeAssistantDiscovery.mjs'
-import dotenv from 'dotenv'
-import { fileURLToPath } from 'url'
-import { dirname, join } from 'path'
-import config from './config/config.mjs'
-
-dotenv.config({ path: join(dirname(fileURLToPath(import.meta.url)), '.env') })
+import config from './config.mjs'
 
 let logger
 

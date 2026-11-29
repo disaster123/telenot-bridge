@@ -2,14 +2,12 @@ import { jest, describe, it, expect, afterEach } from '@jest/globals'
 import { EventEmitter } from 'node:events'
 import { readFileSync } from 'node:fs'
 import net from 'node:net'
-import config from '../src/config/config.mjs'
+import config from '../src/config.mjs'
 import { encodeFrame, encodeQuery, ACK } from '../src/services/native/Protocol.mjs'
 const fixtures = JSON.parse(readFileSync(new URL('./fixtures/gms.json', import.meta.url)))
 let serial
 jest.unstable_mockModule('serialport', () => ({SerialPort: jest.fn(() => serial)}))
 const { default: Telenot } = await import('../src/services/telenot/TelenotService.mjs')
-const oldNative = config.NativeDiscovery
-const oldTelenot = config.Telenot
 const oldPath = config.Connection.serialConfig.path
 let p
 function wire() {
@@ -29,8 +27,6 @@ function wire() {
 afterEach(async () => {
     await p?.close()
     p = null
-    config.NativeDiscovery = oldNative
-    config.Telenot = oldTelenot
     config.Connection.serialConfig.path = oldPath
     jest.restoreAllMocks()
     jest.clearAllTimers()
@@ -40,8 +36,6 @@ function block(address, ext, bytes, device = 0) {
 }
 describe.each(['TCP', 'serial'])('native discovery over %s', transport => {
     async function setup() {
-        config.NativeDiscovery = true
-        delete config.Telenot
         config.Connection.serialConfig.path = transport === 'serial' ? '/dev/test-native' : ''
         serial = wire()
         const tcp = wire()

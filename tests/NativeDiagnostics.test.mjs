@@ -7,7 +7,7 @@ function setup(freshnessMs = 60000) {
     const logger = Object.fromEntries(['info', 'warn', 'error', 'debug'].map(k => [k, jest.fn()]))
     const service = {logger,
         mqttHandler: {queuePublish: jest.fn(), publish: jest.fn().mockResolvedValue(), forgetPublications: jest.fn()},
-        stateManager: {alarmStateTopics: () => ({disarmed: 'legacy/disarmed'}), recordAlarmState: jest.fn()},
+        stateManager: {publishAlarmState: jest.fn().mockResolvedValue()},
         socketManager: {getConnectionStatus: () => true, sendData: jest.fn().mockResolvedValue()},
     }
     const runtime = new Runtime(service, {Connection: {panelTrafficTimeoutMs: freshnessMs,

@@ -1,6 +1,6 @@
 import { jest, describe, it, expect, beforeEach } from '@jest/globals'
 import { EventEmitter } from 'node:events'
-import config from '../src/config/config.mjs'
+import config from '../src/config.mjs'
 
 const mqtt = { connect: jest.fn() }
 jest.unstable_mockModule('mqtt', () => ({ default: mqtt }))
@@ -288,29 +288,30 @@ describe('F11 MQTT shutdown', () => {
     })
 })
 
-it('F05/F09 registers complete snapshots immediately while older MQTT writes are pending', async () => {
-    const { default: StateManager } = await import('../src/services/telenot/StateManager.mjs')
+it('F05/F09 records typed alarm changes immediately while older MQTT writes are pending', async () => {
+    const {default: StateManager} = await import('../src/services/telenot/StateManager.mjs')
+    const {default: Store} = await import('../src/services/native/AddressStateStore.mjs')
+    const {parseFrame, encodeFrame} = await import('../src/services/native/Protocol.mjs')
     await start()
     await handler.flushPublication(`${config.Connection.mqttConfig.publishTopic}/status`)
+    const store = new Store()
     const manager = new StateManager(logger, handler)
-    const content = { positions: [{ name: 'sensor', topic: 'sensor', hex: '00' }] }
+    manager.source = () => store.alarmState()
     let release
-    client.publish.mockImplementationOnce((topic, message, options, callback) => {
-        release = callback
-    })
-    await manager.handleStateChange(new Map([[0, 1]]), 'test', content)
-    await manager.handleStateChange(new Map([[0, 0]]), 'test', content)
-    expect(manager.latestObservedStates.get('sensor')).toBe('OFF')
-    expect(JSON.parse(handler.latestPublications.get('sensor').message).state).toBe('OFF')
-    expect(manager.lastPublishedStates.has('sensor')).toBe(false)
+    client.publish.mockImplementationOnce((topic, message, options, callback) => {release = callback})
+    const status = bits => parseFrame(encodeFrame([0x73, 2, 5, 0x24, 0, 5, 0x30, 2, bits]))
+    store.ingest(status(0xfd))
+    await manager.publishAlarmState()
+    store.ingest(status(0xfb))
+    await manager.publishAlarmState()
+    const topic = config.Connection.mqttConfig.stateTopic
+    expect(store.alarmState()).toBe('armed_away')
+    expect(handler.latestPublications.get(topic).message).toBe('armed_away')
     release()
-    await handler.flushPublication('sensor')
-    expect(manager.lastPublishedStates.get('sensor')).toBe('OFF')
-    expect(
-        client.publish.mock.calls
-            .filter(([topic]) => topic === 'sensor')
-            .map(([, message]) => JSON.parse(message).state),
-    ).toEqual(['ON', 'OFF'])
+    await handler.flushPublication(topic)
+    expect(client.publish.mock.calls.filter(([t]) => t === topic).map(([, message]) => message))
+        .toEqual(['armed_home', 'armed_away'])
+    store.close()
     await handler.close()
 })
 
@@ -339,6 +340,7 @@ it('F13 subscribes once per connection through panel initialization without losi
         client.connected = true
         client.emit('connect')
     }
+    await panel.close()
     await handler.close()
 })
 
@@ -481,10 +483,6 @@ it('AP8 isolates stale completion/finally callbacks across reconnect and panel g
 it('F17 replays JSON and scalar state on MQTT reconnect without GMS rediscovery or stale reset values', async () => {
     const oldJson = config.Connection.mqttConfig.use_json_payload
     config.Connection.mqttConfig.use_json_payload = true
-    const oldNative = config.NativeDiscovery
-    const oldTelenot = config.Telenot
-    config.NativeDiscovery = true
-    delete config.Telenot
     const {default: Telenot} = await import('../src/services/telenot/TelenotService.mjs')
     const {encodeFrame} = await import('../src/services/native/Protocol.mjs')
     let panel
@@ -534,8 +532,6 @@ it('F17 replays JSON and scalar state on MQTT reconnect without GMS rediscovery 
         await panel?.close()
         await handler.close()
         config.Connection.mqttConfig.use_json_payload = oldJson
-        config.NativeDiscovery = oldNative
-        config.Telenot = oldTelenot
     }
 })
 
@@ -653,6 +649,54 @@ it('AP13 samples actual readable freshness before reconnect replay when expiry c
     } finally {
         p.close()
         store.close()
+        await handler.close()
+    }
+})
+
+it('AP12 never replays a stale or reset general alarm after a delayed callback or reconnect', async () => {
+    const {default: Telenot} = await import('../src/services/telenot/TelenotService.mjs')
+    const {encodeFrame} = await import('../src/services/native/Protocol.mjs')
+    await start()
+    const panel = new Telenot(logger, handler)
+    panel.socketManager.createConnection = jest.fn()
+    panel.socketManager.getConnectionStatus = () => true
+    panel.socketManager.sendData = jest.fn().mockResolvedValue()
+    panel.socketManager.closeConnection = jest.fn().mockResolvedValue()
+    try {
+        await panel.init()
+        await jest.advanceTimersByTimeAsync(1001)
+        const topic = config.Connection.mqttConfig.stateTopic
+        await handler.flushPublication(topic)
+        let oldCallback
+        const publish = client.publish.getMockImplementation()
+        client.publish.mockImplementation((t, message, options, callback) => {
+            if (t === topic && message === 'armed_home' && !oldCallback) oldCallback = callback
+            else publish(t, message, options, callback)
+        })
+        const home = encodeFrame([0x73, 2, 5, 0x24, 0, 5, 0x30, 2, 0xfd])
+        await panel.socketHandler.handleData(home)
+        await jest.advanceTimersByTimeAsync(1)
+        expect(oldCallback).toBeDefined()
+        client.connected = false
+        client.emit('offline')
+        // Simulate event-loop suspension: no expiry timer has run before connect.
+        jest.setSystemTime(Date.now() + 60001)
+        const count = client.publish.mock.calls.length
+        client.connected = true
+        client.emit('connect')
+        await handler.flushPublication(topic)
+        oldCallback()
+        expect(client.publish.mock.calls.slice(count).filter(([t]) => t === topic).map(([, value]) => value))
+            .toEqual([Buffer.alloc(0)])
+        await panel.socketHandler.handleData(home)
+        await jest.advanceTimersByTimeAsync(1)
+        await handler.flushPublication(topic)
+        expect(handler.latestPublications.get(topic).message).toBe('armed_home')
+        panel.socketHandler.resetConnection()
+        await handler.flushPublication(topic)
+        expect(handler.latestPublications.get(topic).message).toEqual(Buffer.alloc(0))
+    } finally {
+        await panel.close()
         await handler.close()
     }
 })

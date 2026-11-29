@@ -1,4 +1,4 @@
-import config from '../../config/config.mjs'
+import config from '../../config.mjs'
 import { mqttShutdownError } from '../mqtt/MqttPublisher.mjs'
 import StateManager from './StateManager.mjs'
 import NativeRuntime from '../native/NativeRuntime.mjs'
@@ -42,12 +42,11 @@ class Telenot {
             logger,
             this,
             this.socketManager,
-            this.virtualStateHandler,
         )
         this.commandHandler = new CommandHandler(logger, this, this.virtualStateHandler)
 
-        this.native = process.env.NATIVE_DISCOVERY === 'true' || config.NativeDiscovery === true
-            ? new NativeRuntime(this, config) : null
+        this.native = new NativeRuntime(this, config)
+        this.stateManager.source = () => this.native.alarmState()
         this.isInitialized = false
     }
 
@@ -96,7 +95,7 @@ class Telenot {
             }
         })
 
-        this.native?.start()
+        this.native.start()
 
         // Setup MQTT
         await Promise.all([
@@ -123,29 +122,9 @@ class Telenot {
 
     async close() {
         this.socketHandler.close()
-        this.native?.close()
-        this.stateManager.stateWork.stop()
+        this.native.close()
         await this.socketManager.closeConnection()
         this.isInitialized = false
-    }
-
-    /**
-     * Decodes a hex string and updates the state manager.
-     * @param {string} hex - The hex string to decode.
-     * @param {string} contentName - The name of the content area.
-     * @private
-     */
-    decodeHex(hex, contentName) {
-        const contentConfig = config.Telenot?.[contentName]
-        if (!contentConfig) {
-            this.logger.error(`Unknown content name: ${contentName}`)
-            return Promise.resolve()
-        }
-
-        const parts = [...hex.slice(contentConfig.offset)]
-        const byteMap = new Map(parts.map((value, index) => [index, value]))
-
-        return this.stateManager.handleStateChange(byteMap, contentName, contentConfig)
     }
 
     /**
@@ -171,7 +150,7 @@ class Telenot {
         this.logger.info(`Sending ${action}: ${command}`)
 
         const bytes = Buffer.from(this.hexToBytes(command))
-        const sent = this.native ? this.native.coordinator.control(bytes) : this.socketManager.sendData(bytes)
+        const sent = this.native.coordinator.control(bytes)
         return sent
             .then(() => {
                 this.logger.info(`${action} sent successfully: ${command}`)
@@ -197,7 +176,7 @@ class Telenot {
         }
 
         const hex = (baseHex + address * 8).toString(16)
-        let msg = `${config.Telenot?.COMMAND_SB_STATE_ON ?? '680909687301050200'}0${hex}02${commandHex}`
+        let msg = `${config.commandPrefix}0${hex}02${commandHex}`
         msg = `${msg}${this.calculateChecksum(msg)}16`
 
         return msg

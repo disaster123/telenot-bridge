@@ -1,23 +1,13 @@
 import { jest, describe, it, expect, afterEach } from '@jest/globals'
-import config from '../src/config/config.mjs'
+import config from '../src/config.mjs'
 import Telenot from '../src/services/telenot/TelenotService.mjs'
 import { encodeFrame, encodeQuery, ACK } from '../src/services/native/Protocol.mjs'
-const originalTelenot = config.Telenot
-const originalNative = config.NativeDiscovery
-const originalEnv = process.env.NATIVE_DISCOVERY
 const panels = []
 afterEach(async () => {
     for (const p of panels.splice(0)) await p.close()
-    config.Telenot = originalTelenot
-    config.NativeDiscovery = originalNative
-    if (originalEnv === undefined) delete process.env.NATIVE_DISCOVERY
-    else process.env.NATIVE_DISCOVERY = originalEnv
     jest.clearAllTimers()
 })
-function panel(legacy = null) {
-    config.NativeDiscovery = true
-    if (legacy) config.Telenot = legacy
-    else delete config.Telenot
+function panel() {
     const logger = Object.fromEntries(['info', 'error', 'warn', 'debug', 'verbose'].map(k => [k, jest.fn()]))
     const mqtt = {queuePublish: jest.fn(), publish: jest.fn().mockResolvedValue(), subscribe: jest.fn().mockResolvedValue(),
         onMessage: jest.fn(), removeAllListeners: jest.fn(), onConnected: jest.fn(() => () => {}),
@@ -32,7 +22,7 @@ function panel(legacy = null) {
 }
 const block = (base, ext, bytes, device = 0) => encodeFrame([0x73, 2, bytes.length + 4, 0x24, device, base >> 8, base & 255, ext, ...bytes])
 const poll = encodeFrame([0x40, 2])
-describe('automatic opt-in native lifecycle', () => {
+describe('automatic native lifecycle', () => {
     it('works without static addresses and publishes early cyclic state without waiting for MQTT', async () => {
         const {p, mqtt, send} = panel()
         await p.init()
@@ -97,49 +87,34 @@ describe('automatic opt-in native lifecycle', () => {
         expect(p.native.live).toBe(false)
         expect(p.native.store.get(0, 1).valid).toBe(false)
     })
-    it('leaves native mode disabled by default', () => {
-        config.NativeDiscovery = false
-        delete process.env.NATIVE_DISCOVERY
-        const logger = Object.fromEntries(['info', 'error', 'warn', 'debug'].map(k => [k, jest.fn()]))
-        const p = new Telenot(logger, {})
-        expect(p.native).toBeNull()
+    it('always enables native mode even when obsolete flags are supplied', async () => {
+        const previous = process.env.NATIVE_DISCOVERY
+        process.env.NATIVE_DISCOVERY = 'false'
+        try {
+            const {p} = panel()
+            expect(p.native).toBeTruthy()
+            await p.init()
+            expect(p.native.publisher).toBeTruthy()
+        } finally {
+            if (previous === undefined) delete process.env.NATIVE_DISCOVERY
+            else process.env.NATIVE_DISCOVERY = previous
+        }
     })
 })
 
-it('AP10 preserves static legacy topics and alarm mappings alongside native discovery', async () => {
-    const {p, mqtt} = panel({
-        alarmStateTopics: {armed_home: 'legacy/contact'},
-        MELDEGRUPPEN: {name: 'MELDEGRUPPEN', offset: 12,
-            positions: [{name: 'Legacy sensor', name_ha: 'Existing label', topic: 'legacy/contact', hex: '00', inverted: false}]},
-    })
-    await p.init()
-    expect(p.native.usesNativeAlarm).toBe(false)
-    await p.socketHandler.handleData(block(0, 1, [255]))
-    const call = mqtt.queuePublish.mock.calls.find(([topic]) => topic === 'legacy/contact')
-    expect(JSON.parse(call[1])).toMatchObject({name: 'Existing label', state: 'ON'})
-    expect(call[2]).toEqual({retain: true})
-    expect(p.stateManager.determineAlarmState()).toBe('armed_home')
-})
-
-it('F21 consumes typed discovery records without raw INVALID logs and preserves mixed legacy cyclic blocks', async () => {
-    const {p, mqtt} = panel({
-        MELDEGRUPPEN: {name: 'MELDEGRUPPEN', offset: 12, positions: [
-            {name: 'Anonymous input', name_ha: 'Anonymous input', topic: 'legacy/input', hex: '00', inverted: false},
-            {name: 'Anonymous split', name_ha: 'Anonymous split', topic: 'legacy/split', hex: '08', inverted: false}]},
-        MELDEBEREICHE: {name: 'MELDEBEREICHE', offset: 10, positions: [
-            {name: 'Anonymous status', name_ha: 'Anonymous status', topic: 'legacy/output', hex: '10', inverted: false}]},
-    })
+it('F21 consumes typed discovery records without sensitive logs and preserves mixed cyclic blocks', async () => {
+    const {p, mqtt} = panel()
     await p.init()
     const records = [5, 0x24, 0, 0, 0, 0x71, 254,
         6, 0x0c, 1, 0, 7, 0x73, 254, 8, 1, 0x54, 65,
         2, 0x11, 0, 0x19, 5, 0x24, 0, 0, 0, 1, 254,
         5, 0x24, 0, 5, 0, 2, 255]
     await p.socketHandler.handleData(encodeFrame([0x73, 2, ...records]))
-    const sent = topic => JSON.parse(mqtt.queuePublish.mock.calls.filter(([t]) => t === topic).at(-1)[1])
-    expect(sent('legacy/input').state).toBe('OFF')
-    expect(sent('legacy/output').state).toBe('ON')
+    expect(p.native.store.get(0, 1).state).toBe('ON')
+    expect(p.native.store.get(0x500, 2).state).toBe('OFF')
     await p.socketHandler.handleData(encodeFrame([0x73, 2, 1, 0x99, 66, 5, 0x24, 0, 0, 8, 1, 255]))
-    expect(sent('legacy/split').state).toBe('ON')
+    expect(p.native.store.get(8, 1).state).toBe('OFF')
+    expect(mqtt.queuePublish.mock.calls.every(([topic]) => !topic.startsWith('legacy/'))).toBe(true)
     expect(p.logger.warn).toHaveBeenCalledWith('Unknown native record: type=99 bytes=1')
     expect(p.logger.warn.mock.calls.flat().join(' ')).not.toMatch(/Unknown Message Type|INVALID|6873/)
     expect(p.logger.debug.mock.calls.flat().join(' ')).not.toContain('INVALID')
@@ -152,4 +127,41 @@ it('F21 reports unknown native records even without static configuration', async
     await p.init()
     await p.socketHandler.handleData(encodeFrame([0x73, 2, 1, 0x99, 65]))
     expect(p.logger.warn).toHaveBeenCalledWith('Unknown native record: type=99 bytes=1')
+})
+
+it('AP12 derives every general alarm state only from fresh verified area-1 cyclic bits', async () => {
+    const {p, mqtt} = panel()
+    await p.init()
+    const alarm = () => mqtt.queuePublish.mock.calls.filter(([topic]) => topic === config.Connection.mqttConfig.stateTopic).at(-1)[1]
+    expect(alarm()).toEqual(Buffer.alloc(0))
+    for (const [bits, state] of [[0xfe, 'disarmed'], [0xfd, 'armed_home'], [0xfb, 'armed_away'], [0xf7, 'triggered']]) {
+        await p.socketHandler.handleData(block(0x530, 2, [bits]))
+        await jest.advanceTimersByTimeAsync(1)
+        expect(p.stateManager.determineAlarmState()).toBe(state)
+        expect(alarm()).toBe(state)
+    }
+    // Neither occupancy nor historical messages can replace current cyclic data.
+    await p.socketHandler.handleData(block(0x530, 0x72, [0xfe]))
+    await p.socketHandler.handleData(encodeFrame([0x73, 2, 5, 2, 0, 5, 0x30, 1, 0xe1]))
+    await jest.advanceTimersByTimeAsync(1)
+    expect(alarm()).toBe('triggered')
+    await p.socketHandler.handleData(block(0x530, 2, [0xfc])) // Contradictory modes, no alarm.
+    await jest.advanceTimersByTimeAsync(1)
+    expect(p.stateManager.determineAlarmState()).toBeNull()
+    expect(alarm()).toEqual(Buffer.alloc(0))
+    await p.socketHandler.handleData(block(0x530, 2, [0xfd]))
+    await jest.advanceTimersByTimeAsync(1)
+    // Link traffic continues while per-address area coverage expires.
+    await jest.advanceTimersByTimeAsync(59000)
+    await p.socketHandler.handleData(poll)
+    await jest.advanceTimersByTimeAsync(1001)
+    expect(p.native.live).toBe(true)
+    expect(p.stateManager.determineAlarmState()).toBeNull()
+    expect(alarm()).toEqual(Buffer.alloc(0))
+    await p.socketHandler.handleData(block(0x530, 2, [0xfe]))
+    await jest.advanceTimersByTimeAsync(1)
+    expect(alarm()).toBe('disarmed')
+    p.socketHandler.resetConnection()
+    expect(p.stateManager.determineAlarmState()).toBeNull()
+    expect(alarm()).toEqual(Buffer.alloc(0))
 })

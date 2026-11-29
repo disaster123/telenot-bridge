@@ -1,4 +1,4 @@
-import config from '../../config/config.mjs'
+import config from '../../config.mjs'
 
 export const mqttShutdownError = new Error('MQTT handler closed')
 export const mqttSupersededError = new Error('MQTT publication superseded')

@@ -1,5 +1,5 @@
 import mqtt from 'mqtt'
-import config from '../../config/config.mjs'
+import config from '../../config.mjs'
 import MqttPublisher, { mqttShutdownError, mqttSupersededError } from './MqttPublisher.mjs'
 
 /**

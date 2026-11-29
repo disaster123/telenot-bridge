@@ -3,7 +3,7 @@ import Publisher from '../src/services/native/NativePublisher.mjs'
 import Discovery from '../src/services/native/Discovery.mjs'
 import Store from '../src/services/native/AddressStateStore.mjs'
 import MqttPublisher from '../src/services/mqtt/MqttPublisher.mjs'
-import config from '../src/config/config.mjs'
+import config from '../src/config.mjs'
 const jsonMode = config.Connection.mqttConfig.use_json_payload
 afterEach(() => { config.Connection.mqttConfig.use_json_payload = jsonMode })
 function setup() {
