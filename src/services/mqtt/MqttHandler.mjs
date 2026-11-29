@@ -394,15 +394,10 @@ class MqttHandler {
      */
     handleCommand(topic, message) {
         const commandTopic = config.Connection.mqttConfig.commandTopic
-        // console.log('Topic comparison:', {
-        //     receivedTopic: topic,
-        //     configTopic: commandTopic,
-        //     areEqual: topic === commandTopic,
-        // })
         if (topic === commandTopic) {
             this.logger.info(`Received command on topic: ${commandTopic}`)
             if (this.telenot) {
-                this.telenot.handleCommandMessage(message)
+                this.telenot.commandHandler.handleCommand(message)
             } else {
                 this.logger.warn('Telenot instance not set, cannot handle command')
             }

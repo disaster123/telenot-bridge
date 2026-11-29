@@ -1,14 +1,9 @@
 import { jest, afterEach, describe, it, expect, beforeEach } from '@jest/globals'
 
 let mockSerialPort
-let mockParser
 
 jest.unstable_mockModule('serialport', () => ({
     SerialPort: jest.fn(() => mockSerialPort),
-}))
-
-jest.unstable_mockModule('@serialport/parser-inter-byte-timeout', () => ({
-    InterByteTimeoutParser: jest.fn((options) => ({ options })),
 }))
 
 const { SerialPort } = await import('serialport')
@@ -45,15 +40,12 @@ describe('SerialManager', () => {
             open: jest.fn((callback) => callback()),
             on: jest.fn(),
             removeAllListeners: jest.fn(),
-            pipe: jest.fn(() => mockParser),
             write: jest.fn(),
             close: jest.fn((callback) => callback && callback()),
             isOpen: true,
         }
 
-        mockParser = {
-            on: jest.fn(),
-        }
+
 
         serialManager = new SerialManager(mockLogger, mockConfig)
         onData = jest.fn()

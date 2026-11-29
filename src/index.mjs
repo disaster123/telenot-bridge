@@ -1,36 +1,14 @@
 import initLogger from './utils/Logger.mjs'
 import MqttHandler from './services/mqtt/MqttHandler.mjs'
 import Telenot from './services/telenot/TelenotService.mjs'
-import HomeAssistantDiscovery from './services/homeassistant/HomeAssistantDiscovery.mjs'
 import config from './config.mjs'
 
 let logger
 
 /**
- * Sets up Home Assistant discovery.
- *
- * Publishes discovery messages for all sensors to the configured MQTT broker.
- *
- * @throws {Error} if MQTT connection fails
- */
-async function setupHomeAssistant(mqtt) {
-    logger.info('Starting Home Assistant discovery...')
-    const discovery = new HomeAssistantDiscovery(logger, mqtt)
-    const sensors = [
-        ...(config.Telenot?.SICHERUNGSBEREICH?.positions ?? []),
-        ...(config.Telenot?.SICHERUNGSBEREICH2?.positions ?? []),
-        ...(config.Telenot?.MELDEBEREICHE?.positions ?? []),
-        ...(config.Telenot?.MELDEGRUPPEN?.positions ?? []),
-    ]
-    await discovery.publishDiscoveryMessages(sensors)
-    logger.info(`Published discovery for ${sensors.length} sensors`)
-}
-
-/**
  * Initializes and starts the application.
  *
  * Sets up the logger and MQTT handler, initializes the Telenot alarm system,
- * and optionally sets up Home Assistant discovery based on configuration.
  * Handles graceful shutdown on system signals, and logs any startup failures.
  *
  * @throws {Error} if initialization of any component fails.
@@ -69,11 +47,6 @@ async function startApp() {
     try {
         mqtt = new MqttHandler(logger)
         await mqtt.initialize()
-        if (config.homeassistant_autodiscovery) {
-            await setupHomeAssistant(mqtt)
-            await new Promise((resolve) => setTimeout(resolve, 1000))
-        }
-
         telenot = new Telenot(logger, mqtt)
         mqtt.setTelenotInstance(telenot)
         await telenot.init()
