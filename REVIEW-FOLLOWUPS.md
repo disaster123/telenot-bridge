@@ -230,8 +230,10 @@ function effectivePoint(point, nativeStatus, globalStatus, mqttConnected) {
 }
 ```
 
-Do not wait for global `stateSync` merely to consume an individually valid point;
-that flag describes synchronization of the whole discovered inventory. General
+An individually valid point can be consumed before global `stateSync`. That
+flag combines panel freshness for the discovered inventory with current-epoch
+journal recovery and technical publication eligibility. Individual state writes
+have their own delivery and retry lifecycle. General
 alarm empty/absent state is unknown, never disarmed. Name known/blank/timeout/error
 is independent of current state validity. A literal panel name UNKNOWN is identified
 through name status, not confused with state uncertainty.
@@ -256,9 +258,9 @@ on a consumer reconnect is still last-reported information; it is not a new pane
 observation or event history. LWT/broker failure-detection delays remain an inherent
 limit. AP13 actual appearance and this consumer automation need local verification.
 
-## F1–F9 validation
+## Software validation
 
-All 274 Jest tests across 32 suites passed, including TCP and serial adaptive
-name-burst tests. `npm run lint` and `git diff --check` passed. The resumed run
-used automated tests and did not rerun the earlier Mosquitto smoke or use a panel
-or ioBroker installation.
+The F1–F9 run had 274 tests across 32 suites. After F18–F19, 276 tests across
+32 suites passed, including TCP and serial adaptive name-burst tests.
+`npm run lint` and `git diff --check` passed. This run did not repeat the earlier
+Mosquitto smoke or use a real panel or ioBroker installation.

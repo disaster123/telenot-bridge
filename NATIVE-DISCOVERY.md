@@ -102,7 +102,7 @@ QoS 1 and publish only changed payloads:
 | --- | --- |
 | `inventory` | `schema: 1`, `panel: "complex400"`, exact `scope`, generation, validity, all occupied `points`, and `cleanupAddresses` journal. Point entries contain metadata, not dynamic state. |
 | `discovery` | Phase (`occupancy`, `names`, `complete`), `scanComplete`, `occupancyAuthoritative`, attempts, point count, and coverage counts/conflicts. |
-| `status` | Generation, panel `live`, `scanComplete`, and separate `stateSync`. State sync requires input/output coverage and valid state for every discovered point. |
+| `status` | Generation, panel `live`, `scanComplete`, and separate `stateSync`. State sync requires fresh panel observations and technical publication eligibility. |
 | `points/XXXX/state` | Stable uppercase four-digit hex address, e.g. `points/0007/state`. Numeric `address`, `addressHex`, nullable name, `nameStatus`, protocol `kind`, nullable area/MB/raw name metadata, `state: "ON"/"OFF"/null`, raw bit 0/1/null, active boolean/null, validity and generation. |
 
 `scanComplete` means the bounded scan and name attempts finished; it does not
@@ -110,6 +110,16 @@ assert complete occupancy coverage or synchronized state. A partial scan can
 finish with valid live points and `occupancyAuthoritative: false`. Unknown state
 is never synthesized from occupancy or an alarm event. Inventory metadata changes
 when names arrive; ordinary bit changes update only point state and relevant status.
+
+`stateSync` requires a live panel, a finished scan, input and output coverage,
+and fresh valid state for every discovered point in the current generation. It
+also requires journal recovery on the current MQTT connection and durable
+identities for every current technical JSON address, namespace and applicable
+scalar profile. A scan that found zero points can meet these requirements if
+both namespaces returned coverage. State sync describes eligibility to publish
+the technical state. Individual publications may still be queued, in flight
+or retrying. Consumers must still use global LWT availability, their own broker
+connection and individual point validity.
 
 MQTT reconnect recovers the journal and rebuilds point state from current
 observations without GMS rediscovery.

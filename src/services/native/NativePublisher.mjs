@@ -11,6 +11,7 @@ export default class NativePublisher {
         this.last = new Map()
         this.known = new Map()
         this.validAddresses = new Set()
+        this.technicalJournaled = false
         this.sortedPoints = []
         this.inventoryText = null
         this.committedInventoryText = null
@@ -86,6 +87,7 @@ export default class NativePublisher {
                 const profile = scalarProfile(point)
                 if (profile) { this.scalarPoints.set(profileKey(profile), profile) }
             }
+            this.updateTechnicalEligibility(points)
             for (const [address, point] of previous) {
                 const next = this.known.get(address)
                 if (!next || !this.pointJournaled(next)) { this.invalidatePoint(address, store.generation, next ? null : point) }
@@ -114,8 +116,7 @@ export default class NativePublisher {
                 scanComplete: complete, occupancyAuthoritative: coverage.authoritative,
                 attempts: discovery.attempts, points: this.known.size, coverage})
         }
-        this.emit('status', {generation: store.generation, live, scanComplete: complete,
-            stateSync: complete && live && coverage.inputs > 0 && coverage.outputs > 0 && this.validAddresses.size === this.known.size})
+        this.publishStatus(coverage)
     }
 
     planReadable() {
@@ -234,6 +235,29 @@ export default class NativePublisher {
             (point.kind !== 'unsupported_overlap' || [0x71, 0x72].every(ext => this.pointProfileDurable.has(`${ext}:${point.address}`)))
     }
 
+    updateTechnicalEligibility(points) {
+        // Recheck identities on structural or journal changes only. Dirty
+        // cyclic updates maintain freshness without scanning the journal.
+        this.technicalJournaled = false
+        if (!this.ready) { return }
+        for (const point of points) {
+            const profile = scalarProfile(point)
+            if (!this.pointJournaled(point) || (profile && !this.scalarDurable.has(profileKey(profile)))) { return }
+        }
+        this.technicalJournaled = true
+    }
+
+    publishStatus(coverage = this.discovery?.occupancy.summary()) {
+        const generation = this.inventory?.generation ?? 0
+        const live = this.inventory?.valid === true
+        const scanComplete = this.discovery?.phase === 'complete'
+        const store = this.readableSource?.store
+        const stateSync = this.ready && this.priorEpoch === this.mqtt.connectionEpoch && this.mqtt.isConnected() &&
+            this.technicalJournaled && scanComplete && live && store?.generation === generation && !store.closed &&
+            coverage.inputs > 0 && coverage.outputs > 0 && this.validAddresses.size === this.discovery.points.size
+        this.emit('status', {generation, live, scanComplete, stateSync})
+    }
+
     invalidatePoint(address, generation, point = null) {
         if (!this.ready || !this.pointDurable.has(address)) { return }
         const hex = addressHex(address)
@@ -270,6 +294,8 @@ export default class NativePublisher {
         const source = this.readableSource
         const live = this.inventory?.valid && source && !source.store.closed && source.store.generation === generation
         const points = live ? this.discovery.points : new Map()
+        this.validAddresses.clear()
+        this.updateTechnicalEligibility(points.values())
         for (const address of this.pointDurable) {
             const point = points.get(address)
             if (!point || !this.pointJournaled(point)) { this.invalidatePoint(address, generation) }
@@ -277,27 +303,20 @@ export default class NativePublisher {
         this.invalidateStaleScalars([...points.values()])
         if (!live) {
             for (const profile of this.readablePoints.values()) { this.invalidateReadable(profile) }
+            this.publishStatus()
             return
         }
         this.invalidateStaleReadable()
         this.publishTechnicalSnapshot(points.values(), source.store, true, generation)
         this.publishReadableSnapshot(null, points)
+        this.publishStatus()
     }
 
     prepareReplay(discoveryText) {
-        const source = this.readableSource
-        const generation = this.inventory?.generation ?? 0
-        const current = source && !source.store.closed && this.inventory?.valid && source.store.generation === generation
-        this.validAddresses.clear()
         this.preparingReplay = true
         try {
             if (discoveryText) { this.emit('discovery', discoveryText, 'json-text') }
-            this.publishTechnicalSnapshot(this.sortedPoints, source?.store, current, generation)
-            const complete = this.discovery?.phase === 'complete'
-            const coverage = this.discovery?.occupancy.summary()
-            this.emit('status', {generation, live: !!this.inventory?.valid, scanComplete: complete,
-                stateSync: !!(complete && current && coverage.inputs > 0 && coverage.outputs > 0 &&
-                    this.validAddresses.size === this.known.size)})
+            this.publishStatus()
         } finally {
             this.preparingReplay = false
         }
@@ -345,6 +364,8 @@ export default class NativePublisher {
         this.recovery = null
         this.recoveryRejected = false
         this.ready = false
+        this.technicalJournaled = false
+        this.validAddresses.clear()
         clearTimeout(this.readTimer)
         this.cancelCleanupRetry()
         // The new connection may point to an empty broker. Rebuild state only
@@ -366,6 +387,7 @@ export default class NativePublisher {
         clearTimeout(this.readTimer)
         this.cancelCleanupRetry()
         this.forgetJournalPublications()
+        this.publishStatus()
     }
 
     forgetJournalPublications() {
@@ -647,6 +669,10 @@ export default class NativePublisher {
             for (const address of removedAddresses) { this.pointDurable.delete(address) }
             for (const key of staleKeys) { this.scalarDurable.delete(key) }
             for (const key of retiredKeys) { this.readableDurable.delete(key) }
+            if (removedAddresses.size || staleKeys.size) {
+                this.updateTechnicalEligibility(this.discovery.points.values())
+                this.publishStatus()
+            }
             for (const suffix of [...technical, ...readable]) {
                 const topic = `${this.base}/${suffix}`
                 this.mqtt.forgetPublications(topic, true)
@@ -732,6 +758,7 @@ export default class NativePublisher {
         this.revision++
         this.cancelCleanupRetry()
         this.authoritative = false
+        this.technicalJournaled = false
         this.validAddresses.clear()
         this.readableSource = null
         this.mqtt.forgetPublications?.(`${this.base}/`)

@@ -22,10 +22,15 @@ function setup() {
     return {r, mqtt, block, latest}
 }
 it('F7 unchanged polls/cyclic renewals do not rebuild inventory, plan paths or reserialize point states', async () => {
-    const {r, mqtt, block} = setup()
+    const {r, mqtt, block, latest} = setup()
+    let acknowledge
+    mqtt.publish.mockImplementationOnce(() => new Promise(resolve => { acknowledge = resolve }))
     block(0, 1, 254); block(0x570, 2, 255); block(0x5f0, 2, 255)
     await jest.advanceTimersByTimeAsync(1)
-    if (r.publisher.cleaning) await r.publisher.cleaning
+    expect(JSON.parse(latest('status'))).toMatchObject({live: true, scanComplete: true, stateSync: false})
+    acknowledge()
+    await r.publisher.cleaning
+    expect(JSON.parse(latest('status')).stateSync).toBe(true)
     const inventory = jest.spyOn(r.publisher, 'setInventory')
     const paths = jest.spyOn(r.publisher, 'planReadable')
     const snapshot = jest.spyOn(r.publisher, 'snapshot')
