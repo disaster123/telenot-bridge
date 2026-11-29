@@ -163,9 +163,10 @@ begins. After the collection closes, previously occupied points remain active
 until the fresh collection explicitly proves their namespace empty. Carried
 points supply no new coverage or authority. A new occupied counterpart at the
 same numeric address remains quarantined while both namespaces are possible.
-Unresolved carried overlap blocks absence proof and counts as a conflict for
-bounded recovery. A new collection evaluates fresh evidence without inheriting
-those ambiguity markers.
+Unresolved carried overlap blocks absence proof in both namespaces. A carried
+single-namespace conflict blocks absence proof in its own namespace. Both count
+as conflicts for bounded recovery and produce count-only diagnostics. A new
+collection evaluates fresh evidence before carrying any unresolved ambiguity.
 State validity still depends on current cyclic observations and conflict guards.
 Confirmed known and blank names can carry within the panel generation. Timeout
 and error outcomes get a fresh bounded lookup budget when an occupancy recovery

@@ -26,6 +26,7 @@ export default class Occupancy {
         this.points = new Map()
         this.freshConflicted = false
         this.historicalOverlaps = new Set()
+        this.historicalConflicts = new Map()
         this.closed = false
         this.version = 0
         this.received = new Set()
@@ -99,8 +100,9 @@ export default class Occupancy {
     }
 
     isConflicted(address, ext) {
+        const historical = this.historicalConflicts.get(address)
         return this.conflicts.get(ext)?.has(address) || this.unsupported.get(ext)?.has(address) ||
-            this.historicalOverlaps.has(address)
+            this.historicalOverlaps.has(address) || (historical !== undefined && historical === ext)
     }
 
     unoccupied(address, ext) {
@@ -124,6 +126,10 @@ export default class Occupancy {
             if (overlap) {
                 this.historicalOverlaps.add(address)
                 point.kind = 'unsupported_overlap'
+            } else if (!fresh && prior.occupancyConflict) {
+                // Neither an unambiguous occupied point nor explicit absence
+                // resolved the conflict in the surviving namespace.
+                this.historicalConflicts.set(address, ext)
             }
             if (overlap || this.isConflicted(address, ext)) { this.invalidatePoint(point) }
             this.points.set(address, point)
@@ -131,10 +137,13 @@ export default class Occupancy {
         if (this.historicalOverlaps.size) {
             this.diagnose(`carried-occupancy-overlap count=${this.historicalOverlaps.size}`)
         }
+        if (this.historicalConflicts.size) {
+            this.diagnose(`carried-occupancy-conflict count=${this.historicalConflicts.size}`)
+        }
     }
 
     get conflicted() {
-        return this.freshConflicted || this.historicalOverlaps.size > 0
+        return this.freshConflicted || this.historicalOverlaps.size > 0 || this.historicalConflicts.size > 0
     }
 
     get authoritative() {
