@@ -59,13 +59,13 @@ it('F2 supports an empty broker only after the current probe echo AND PUBACK, ne
 
     // A reconnect may land on a fresh broker with the same locally desired journal.
     const journal = p.inventoryText
-    mqtt.queuePublish.mockClear()
+    mqtt.publish.mockClear()
     mqtt.connectionEpoch++; mqtt.before(); mqtt.connect()
     await tick()
-    expect(mqtt.queuePublish.mock.calls.some(([topic]) => topic.endsWith('/inventory'))).toBe(false)
+    expect(mqtt.publish.mock.calls.some(([topic]) => topic.endsWith('/inventory'))).toBe(false)
     await barrier(p)
-    expect(mqtt.queuePublish).toHaveBeenCalledWith(`${p.base}/inventory`, journal,
-        {qos: 1, retain: true}, expect.any(Function), expect.any(Function))
+    expect(mqtt.publish).toHaveBeenCalledWith(`${p.base}/inventory`, journal,
+        {qos: 1, retain: true}, {retry: false})
 })
 it('F2 rejects stale epoch probes and fails closed on malformed or late unseen retained journals', async () => {
     const {p, mqtt, diagnose} = setup()

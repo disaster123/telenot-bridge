@@ -186,12 +186,11 @@ F23 scheduling and working recovery are not changed or re-claimed as new tests.
 See [the hardware checklist](HARDWARE-CHECKLIST.md) for the AP13 local checks. Do not
 commit or share private names, captures or inventory/journal dumps from the panel.
 
-Before a broker reconnect replays readable values, a cache-only hook re-renders
-those values from the current store timestamps. This also handles a suspended
-event loop whose expiry callback has not run yet: an expired ON is replaced by
-UNKNOWN before replay, without duplicate writes or a GMS request. Existing selected
-tombstones for retired paths are preserved. Technical replay behavior and the
-hardware-verified F23 scheduler are unchanged.
+After a broker reconnect, recovery validates the retained journal before writing
+point paths. A fresh broker requires a journal ACK before receiving those paths.
+The bridge re-renders readable and technical values from current store timestamps,
+so expired observations yield `UNKNOWN` or invalid state even if the expiry
+callback has yet to run. Reconnect sends no GMS request.
 
 
 For consumers, the [F9 availability rule](REVIEW-FOLLOWUPS.md#f9-consumer-availability-and-iobroker-requirements)

@@ -75,8 +75,8 @@ window is 0x0530–0x066F. No detector type is inferred from a name. Area/MB met
 comes from the matching 0x0C response and remains nullable.
 
 All accepted cyclic blocks are tracked from the first frame, independently of
-scan progress. Newly occupied points immediately use the latest observed value,
-even before their name is known. Missing/expired or conflicting occupancy coverage yields `state: null`,
+scan progress. Newly occupied points use the latest observed value as soon as
+their paths are journaled, even before their name is known. Missing/expired or conflicting occupancy coverage yields `state: null`,
 `rawBit: null`, `active: null`, `valid: false`. Each address has its own coverage
 deadline and generation. One address's traffic cannot keep another address fresh.
 The configured `PANEL_TRAFFIC_TIMEOUT_MS` (default 60000) also bounds
@@ -111,7 +111,8 @@ finish with valid live points and `occupancyAuthoritative: false`. Unknown state
 is never synthesized from occupancy or an alarm event. Inventory metadata changes
 when names arrive; ordinary bit changes update only point state and relevant status.
 
-MQTT reconnect replays the latest cached inventory/state without GMS rediscovery.
+MQTT reconnect recovers the journal and rebuilds point state from current
+observations without GMS rediscovery.
 Connection epochs and publication identity reject stale callbacks. The retained
 publication map is capped at 650000 entries (including scalar/readable fields); transport queues are capped at 128;
 address stores and retained cleanup knowledge are bounded by the 16-bit address
@@ -128,9 +129,10 @@ partial global coverage and stable text timeouts do not trigger recovery. See
 
 The bridge subscribes to its exact retained native inventory before replacing it.
 Journal recovery never treats a timeout or SUBACK as absence proof. Before any
-inventory or new readable publication, the exact inventory subscription at QoS1
-and a nonretained nonce barrier must finish; MQTT reconnect repeats recovery before
-inventory replay. See [F2/F4 guarantees and broker limits](REVIEW-FOLLOWUPS.md).
+inventory or point-topic publication, the exact inventory subscription at QoS1
+and a nonretained nonce barrier must finish. New technical and readable paths
+also wait for acknowledgment of the same retained inventory. MQTT reconnect
+repeats recovery. See [journal guarantees and broker limits](REVIEW-FOLLOWUPS.md).
 Panel traffic and technical current-state ingestion never wait for this barrier.
 
 Receiving both extensions does **not** prove complete coverage. Coverage is counted

@@ -23,7 +23,7 @@ function setup() {
     return {mqtt, p, d, s, add, status, latest}
 }
 describe('F17 native scalar MQTT contract', () => {
-    it('uses only protocol groups, preserves names, and keeps JSON points compatible', () => {
+    it('uses only protocol groups, preserves names, and keeps JSON points compatible', async () => {
         const {p, d, s, add, status, latest, mqtt} = setup()
         add(1, 0x71, 'ä Duplicate')
         add(2, 0x71, 'ä Duplicate')
@@ -37,6 +37,7 @@ describe('F17 native scalar MQTT contract', () => {
         status(0, 1)
         status(0x510, 2, 254)
         p.snapshot(d, s, true)
+        await p.cleaning
         expect(latest('inputs/0001/name')).toBe('ä Duplicate')
         expect(latest('inputs/0002/name')).toBe('ä Duplicate')
         expect(latest('inputs/0003/name')).toBe('UNKNOWN')
@@ -60,7 +61,7 @@ describe('F17 native scalar MQTT contract', () => {
         expect(mqtt.queuePublish).toHaveBeenCalledTimes(count)
         s.close()
     })
-    it('pairs only occupied protocol-confirmed reporting/bypass addresses, with independent validity', () => {
+    it('pairs only occupied protocol-confirmed reporting/bypass addresses, with independent validity', async () => {
         const {p, d, s, add, status, latest} = setup()
         add(0x570, 0x72, 'Same name')
         add(0x571, 0x72, 'Same name')
@@ -68,6 +69,7 @@ describe('F17 native scalar MQTT contract', () => {
         add(0x5f1, 0x71, 'Same name')
         status(0x570, 2, 255)
         p.snapshot(d, s, true)
+        await p.cleaning
         expect(latest('reporting_areas/0570/state')).toBe('OFF')
         expect(latest('reporting_areas/0570/valid')).toBe('true')
         expect(latest('reporting_areas/0570/disabled')).toBe('UNKNOWN')
@@ -88,13 +90,14 @@ describe('F17 native scalar MQTT contract', () => {
         expect(latest('reporting_areas/0570/disabled_valid')).toBe('true')
         s.close()
     })
-    it('invalidates retained scalars on reset and journals their address/group identity without names', () => {
+    it('invalidates retained scalars on reset and journals their address/group identity without names', async () => {
         const {p, d, s, add, status, latest} = setup()
         add(0x570, 0x72)
         add(0x5f0, 0x72)
         status(0x570, 2)
         status(0x5f0, 2)
         p.snapshot(d, s, true)
+        await p.cleaning
         p.invalidate(2)
         expect(latest('reporting_areas/0570/state')).toBe('UNKNOWN')
         expect(latest('reporting_areas/0570/valid')).toBe('false')
@@ -124,6 +127,7 @@ describe('F17 native scalar MQTT contract', () => {
         add(3, 0x71, '"quoted name"')
         status(0, 1)
         p.snapshot(d, s, true)
+        await p.cleaning
         await Promise.all(work)
         const sent = suffix => client.publish.mock.calls.find(([t]) => t === `${p.base}/${suffix}`)
         expect(sent('inputs/0001/name')[1]).toBe('{"label" : "anonymous"}')

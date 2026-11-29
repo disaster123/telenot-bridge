@@ -27,9 +27,9 @@ Validation: full Jest 252 tests/28 suites, lint, diff check for this package.
 
 ## F2 / F4: retained recovery and connected retries
 
-No timer or SUBACK means "no retained inventory". Inventory and new readable paths
-stay blocked until journal recovery completes. Technical state/wire processing
-continues. The bridge subscribes to its exact inventory at QoS1, then to the fixed
+No timer or SUBACK means "no retained inventory". Inventory and point-topic writes
+wait for journal recovery. Panel traffic and current-state ingestion continue.
+The bridge subscribes to its exact inventory at QoS1, then to the fixed
 internal `<publishTopic>/native/_recovery` topic at QoS1, and publishes a uniquely
 correlated **nonretained** nonce there. Both its current-epoch echo and PUBACK are
 required. The probe never changes/deletes the broker's retained inventory and is
@@ -61,10 +61,15 @@ protocol-violating delayed journal cannot be anticipated before it arrives.
 
 Every reconnect blocks inventory replay until re-recovery; local prior cleanup
 knowledge is preserved and merged with validated broker metadata. Stale epoch/nonce
-callbacks cannot complete recovery. New readable values still require a journal
-ACK. Rename/cleanup is the sole inventory writer while its transaction runs;
-newer revisions supersede older desired data instead of queuing an older final
-inventory over newer knowledge.
+callbacks cannot complete recovery. The same acknowledged inventory covers new
+JSON addresses and their namespaces, scalar profiles and readable paths. A
+reconnect discards queued point replay for that connection. The recovered journal
+can authorize existing paths, while a fresh broker needs a new inventory ACK.
+The bridge samples current values and freshness when an identity becomes durable.
+Ordinary updates to a durable path do not write the journal. A single transaction
+owns inventory writes and rechecks the current proof before deleting any leaves.
+It pauses writes to retiring identities before clearing them. If a superseding
+scan makes a retiring path current again, it must be journaled again before writes.
 
 The MQTT cache distinguishes desired versions from acknowledged versions. Failed
 retained publications retry the **current** desired value while still connected,
@@ -76,6 +81,8 @@ failures also retry from the latest journal/source with capped backoff; no old
 transaction is blindly replayed. Transaction journal writes and tombstones stay
 out of generic retries and reconnect replay. After recovery, the current journal
 is written even if its contents are unchanged, since the broker may be fresh.
+Structural changes during backoff update the desired journal and proof without
+advancing the retry deadline. A new panel generation or MQTT epoch resets it.
 Shutdown cancels timers and pending callbacks. A packet already accepted by the
 broker cannot be recalled; the acknowledged journal preserves recovery knowledge.
 
@@ -156,6 +163,9 @@ begins. After the collection closes, previously occupied points remain active
 until the fresh collection explicitly proves their namespace empty. Carried
 points supply no new coverage or authority. A new occupied counterpart at the
 same numeric address remains quarantined while both namespaces are possible.
+Unresolved carried overlap blocks absence proof and counts as a conflict for
+bounded recovery. A new collection evaluates fresh evidence without inheriting
+those ambiguity markers.
 State validity still depends on current cyclic observations and conflict guards.
 Confirmed known and blank names can carry within the panel generation. Timeout
 and error outcomes get a fresh bounded lookup budget when an occupancy recovery

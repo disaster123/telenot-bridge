@@ -25,7 +25,7 @@ describe('retained native lifecycle', () => {
         expect(p.remembered.size).toBe(0)
         p.readPrior(prior())
         p.snapshot(d, store, true)
-        expect(mqtt.publish).not.toHaveBeenCalled()
+        expect(mqtt.publish.mock.calls.every(([topic]) => topic.endsWith('/inventory'))).toBe(true)
         expect(p.inventory.cleanupAddresses).toEqual([7, 8])
         store.close()
     })
@@ -57,7 +57,7 @@ describe('retained native lifecycle', () => {
         p.invalidate(2)
         release()
         await running
-        expect(mqtt.publish).toHaveBeenCalledTimes(1)
+        expect(mqtt.publish.mock.calls.every(([topic]) => topic.endsWith('/inventory'))).toBe(true)
         expect(p.inventory.cleanupAddresses).toEqual([7, 8])
         expect(p.remembered.size).toBe(2)
         store.close()
@@ -71,7 +71,7 @@ it('AP10 invalidates prior-process retained states before partial discovery can 
     expect(JSON.parse(point[1])).toMatchObject({address: 7, state: null, valid: false})
     p.snapshot(d, store, true)
     expect(p.inventory.cleanupAddresses).toEqual([7, 8])
-    expect(mqtt.publish).not.toHaveBeenCalled()
+    expect(mqtt.publish.mock.calls.every(([topic]) => topic.endsWith('/inventory'))).toBe(true)
     store.close()
 })
 
@@ -80,7 +80,8 @@ it('F17 journals scalar cleanup across interruptions and never deletes on partia
     p.readPrior(JSON.stringify({schema: 1, panel: 'complex400', scope: 'root/native', points: [],
         cleanupAddresses: [0x570], scalarPoints: [{address: 0x570, group: 'reporting_areas'}]}))
     p.snapshot(d, store, true)
-    expect(mqtt.publish).not.toHaveBeenCalled()
+    await p.cleaning
+    expect(mqtt.publish.mock.calls.every(([topic]) => topic.endsWith('/inventory'))).toBe(true)
     expect(p.inventory.scalarPoints).toEqual([{address: 0x570, group: 'reporting_areas'}])
     d.occupancy.closed = true
     Object.defineProperty(d.occupancy, 'authoritative', {get: () => true})
@@ -127,7 +128,8 @@ it('F17 invalidates a superseded namespace but clears its scalar topics only aft
     d.occupancy.ingest({occupancy: true, device: 0, address: 0x510, ext: 0x72, bits: Buffer.from([254])})
     p.snapshot(d, store, true)
     expect(mqtt.queuePublish.mock.calls.filter(([t]) => t.endsWith('/inputs/0510/valid')).at(-1)[1]).toBe('false')
-    expect(mqtt.publish).not.toHaveBeenCalled()
+    await p.cleaning
+    expect(mqtt.publish.mock.calls.every(([topic]) => topic.endsWith('/inventory'))).toBe(true)
     d.occupancy.closed = true
     Object.defineProperty(d.occupancy, 'authoritative', {get: () => true})
     p.snapshot(d, store, true)

@@ -23,16 +23,26 @@ function panel() {
 const block = (base, ext, bytes, device = 0) => encodeFrame([0x73, 2, bytes.length + 4, 0x24, device, base >> 8, base & 255, ext, ...bytes])
 const poll = encodeFrame([0x40, 2])
 describe('automatic native lifecycle', () => {
-    it('works without static addresses and publishes early cyclic state without waiting for MQTT', async () => {
+    it('keeps wire traffic moving while early cyclic state waits for the inventory ACK', async () => {
         const {p, mqtt, send} = panel()
+        let acknowledge
+        mqtt.publish.mockImplementation(async (topic, value) => {
+            if (topic.endsWith('/_recovery')) {
+                p.native.publisher.receiveInventory(topic, value, {retain: false})
+            } else {
+                await new Promise(resolve => { acknowledge = resolve })
+            }
+        })
         await p.init()
-        mqtt.publish.mockImplementation(() => new Promise(() => {}))
         await p.socketHandler.handleData(block(0, 1, [0x7f], 0x10))
         expect(send).toHaveBeenLastCalledWith(ACK)
         await p.socketHandler.handleData(poll)
         expect(send).toHaveBeenLastCalledWith(encodeQuery())
         await p.socketHandler.handleData(block(0, 0x71, [0x7f]))
         await jest.advanceTimersByTimeAsync(1)
+        expect(mqtt.queuePublish.mock.calls.some(c => c[0].endsWith('/points/0007/state'))).toBe(false)
+        acknowledge()
+        await p.native.publisher.cleaning
         const state = mqtt.queuePublish.mock.calls.filter(c => c[0].endsWith('/points/0007/state')).at(-1)
         expect(JSON.parse(state[1])).toMatchObject({name: null, state: 'ON', valid: true})
         expect(p.native.discovery.points.size).toBe(1)

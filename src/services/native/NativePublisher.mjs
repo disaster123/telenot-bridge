@@ -13,6 +13,7 @@ export default class NativePublisher {
         this.validAddresses = new Set()
         this.sortedPoints = []
         this.inventoryText = null
+        this.committedInventoryText = null
         this.closed = false
         this.remembered = new Set()
         this.revision = 0
@@ -25,10 +26,14 @@ export default class NativePublisher {
         this.cleaning = null
         this.inventory = null
         this.scalarPoints = new Map()
+        this.scalarDurable = new Set()
         this.pointProfiles = new Map()
+        this.pointDurable = new Set()
+        this.pointProfileDurable = new Set()
         this.unscopedAddresses = new Set()
         this.readablePoints = new Map()
         this.readableDurable = new Set()
+        this.clearedSuffixes = new Set()
         this.readableDesired = new Map()
         this.readableSource = null
         this.cleanupRequested = false
@@ -39,6 +44,7 @@ export default class NativePublisher {
         if (this.closed) {
             return
         }
+        this.clearedSuffixes.delete(suffix)
         const topic = `${this.base}/${suffix}`
         const message = format === 'json' ? JSON.stringify(payload) : payload
         const cached = this.mqtt.latestPublications?.get(topic)
@@ -71,13 +77,6 @@ export default class NativePublisher {
             this.known = new Map(points.map(p => [p.address, p]))
             this.sortedPoints = points
             this.validAddresses.clear()
-            for (const [address, point] of previous) {
-                if (!this.known.has(address)) {
-                    this.emit(`points/${addressHex(address)}/state`, {...point, name: null, nameStatus: 'unknown',
-                        rawName: null, areas: null, mb: null, state: null, rawBit: null, active: null,
-                        valid: false, generation: store.generation})
-                }
-            }
             for (const point of points) {
                 this.remembered.add(point.address)
                 this.pointProfiles.set(`${point.ext}:${point.address}`, {address: point.address, ext: point.ext})
@@ -86,6 +85,10 @@ export default class NativePublisher {
                 }
                 const profile = scalarProfile(point)
                 if (profile) { this.scalarPoints.set(profileKey(profile), profile) }
+            }
+            for (const [address, point] of previous) {
+                const next = this.known.get(address)
+                if (!next || !this.pointJournaled(next)) { this.invalidatePoint(address, store.generation, next ? null : point) }
             }
             this.planReadable()
             this.invalidateStaleReadable()
@@ -104,20 +107,7 @@ export default class NativePublisher {
             }
         }
         const points = addresses ? [...addresses].map(address => this.known.get(address)).filter(Boolean) : this.sortedPoints
-        for (const point of points) {
-            const value = (point.kind === 'unsupported_overlap' || point.occupancyConflict)
-                ? {state: null, rawBit: null, active: null, valid: false, generation: store.generation}
-                : store.get(point.address, point.ext === 0x71 ? 1 : 2)
-            if (value.valid) { this.validAddresses.add(point.address) }
-            else { this.validAddresses.delete(point.address) }
-            this.emit(`points/${addressHex(point.address)}/state`, {...point, ...value})
-            const scalar = scalarValues(point, value, discovery.points, store)
-            if (scalar) {
-                for (const [field, text] of Object.entries(scalar.values)) {
-                    this.emit(`${scalarPrefix(scalar.profile)}/${field}`, text, 'scalar')
-                }
-            }
-        }
+        this.publishTechnicalSnapshot(points, store, live, store.generation)
         this.publishReadableSnapshot(addresses)
         if (structural) {
             this.emit('discovery', {generation: store.generation, phase: discovery.phase,
@@ -181,15 +171,11 @@ export default class NativePublisher {
     }
 
     invalidateReadable(profile) {
-        if (!this.readableDurable.has(readableKey(profile))) {
+        if (!this.ready || !this.readableDurable.has(readableKey(profile))) {
             return // An uncommitted new path has never been published.
         }
         for (const suffix of readableSuffixes(profile)) {
-            const cached = this.mqtt.latestPublications?.get(`${this.base}/${suffix}`)?.message
-            if (this.preparingReplay && Buffer.isBuffer(cached) && !cached.length) {
-                continue // Preserve an already selected tombstone for a retired path.
-            }
-            this.emit(suffix, 'UNKNOWN', 'scalar')
+            if (!this.clearedSuffixes.has(suffix)) { this.emit(suffix, 'UNKNOWN', 'scalar') }
         }
     }
 
@@ -202,18 +188,20 @@ export default class NativePublisher {
         }
     }
 
-    publishReadableSnapshot(addresses = null) {
+    publishReadableSnapshot(addresses = null, currentPoints = this.known) {
         const source = this.readableSource
         if (!this.ready || !source || source.generation !== this.inventory?.generation || source.store.generation !== source.generation) {
             return
         }
-        for (const point of (addresses ? [...addresses].map(address => this.known.get(address)).filter(Boolean) : this.known.values())) {
-            const profile = this.readableDesired.get(point.address)
-            if (!profile || !this.readablePoints.has(readableKey(profile)) || !this.readableDurable.has(readableKey(profile))) {
+        const areaFolder = currentPoints === this.known ? undefined : this.resolveSecurityFolder(currentPoints)
+        for (const point of (addresses ? [...addresses].map(address => currentPoints.get(address)).filter(Boolean) : currentPoints.values())) {
+            const profile = currentPoints === this.known ? this.readableDesired.get(point.address) :
+                this.readableTarget(point, currentPoints, areaFolder)
+            if (!profile || profile.address !== point.address || !this.readableDurable.has(readableKey(profile))) {
                 continue
             }
             const value = point.occupancyConflict ? {valid: false, state: null} : source.store.get(point.address, point.ext === 0x71 ? 1 : 2)
-            const scalar = scalarValues(point, value, this.known, source.store)
+            const scalar = scalarValues(point, value, currentPoints, source.store)
             const values = readableValues(profile, this.inventory.valid ? scalar.values : {valid: 'false', disabled_valid: 'false'})
             const suffixes = readableSuffixes(profile)
             for (let i = 0; i < suffixes.length; i++) {
@@ -223,9 +211,12 @@ export default class NativePublisher {
     }
 
     invalidateScalar(profile) {
+        if (!this.ready || !this.scalarDurable.has(profileKey(profile))) { return }
         for (const field of scalarFields(profile)) {
+            const suffix = `${scalarPrefix(profile)}/${field}`
+            if (this.clearedSuffixes.has(suffix)) { continue }
             const text = field.endsWith('valid') ? 'false' : field === 'name_status' ? 'unknown' : 'UNKNOWN'
-            this.emit(`${scalarPrefix(profile)}/${field}`, text, 'scalar')
+            this.emit(suffix, text, 'scalar')
         }
     }
 
@@ -238,49 +229,75 @@ export default class NativePublisher {
         }
     }
 
-    prepareTechnicalReplay() {
-        const source = this.readableSource
-        const current = source && !source.store.closed && this.inventory?.valid &&
-            source.generation === this.inventory.generation && source.store.generation === source.generation
-        const store = current ? source.store : {get: () => ({valid: false, state: null})}
-        this.validAddresses.clear()
-        for (const point of this.known.values()) {
-            const value = current && !point.occupancyConflict && point.kind !== 'unsupported_overlap'
+    pointJournaled(point) {
+        return this.pointDurable.has(point.address) && this.pointProfileDurable.has(`${point.ext}:${point.address}`) &&
+            (point.kind !== 'unsupported_overlap' || [0x71, 0x72].every(ext => this.pointProfileDurable.has(`${ext}:${point.address}`)))
+    }
+
+    invalidatePoint(address, generation, point = null) {
+        if (!this.ready || !this.pointDurable.has(address)) { return }
+        const hex = addressHex(address)
+        const suffix = `points/${hex}/state`
+        if (this.clearedSuffixes.has(suffix)) { return }
+        this.emit(suffix, {...point, address, addressHex: hex, name: null, nameStatus: 'unknown',
+            kind: point?.kind ?? null, rawName: null, areas: null, mb: null, areaDevice: null,
+            state: null, rawBit: null, active: null, valid: false, generation})
+    }
+
+    publishTechnicalSnapshot(points, store, live, generation) {
+        const invalidStore = {get: () => ({valid: false, state: null})}
+        for (const point of points) {
+            const value = live && !point.occupancyConflict && point.kind !== 'unsupported_overlap'
                 ? store.get(point.address, point.ext === 0x71 ? 1 : 2)
-                : {state: null, rawBit: null, active: null, valid: false, generation: this.inventory?.generation ?? 0}
+                : {state: null, rawBit: null, active: null, valid: false, generation}
             if (value.valid) { this.validAddresses.add(point.address) }
-            this.emit(`points/${addressHex(point.address)}/state`, {...point, ...value})
-            const scalar = scalarValues(point, value, this.known, store)
-            if (scalar) {
+            else { this.validAddresses.delete(point.address) }
+            if (!this.ready) { continue }
+            if (this.pointJournaled(point)) {
+                this.emit(`points/${addressHex(point.address)}/state`, {...point, ...value})
+            }
+            const scalar = scalarValues(point, value, this.discovery.points, live ? store : invalidStore)
+            if (scalar && this.scalarDurable.has(profileKey(scalar.profile))) {
                 for (const [field, text] of Object.entries(scalar.values)) {
                     this.emit(`${scalarPrefix(scalar.profile)}/${field}`, text, 'scalar')
                 }
             }
         }
-        const complete = this.discovery?.phase === 'complete'
-        const coverage = this.discovery?.occupancy.summary()
-        this.emit('status', {generation: this.inventory?.generation ?? 0, live: !!this.inventory?.valid,
-            scanComplete: complete, stateSync: !!(complete && current && coverage.inputs > 0 && coverage.outputs > 0 &&
-                this.validAddresses.size === this.known.size)})
     }
 
-    prepareReadableReplay() {
-        if (this.closed) {
+    refreshJournaledStates() {
+        const generation = this.inventory?.generation ?? 0
+        const source = this.readableSource
+        const live = this.inventory?.valid && source && !source.store.closed && source.store.generation === generation
+        const points = live ? this.discovery.points : new Map()
+        for (const address of this.pointDurable) {
+            const point = points.get(address)
+            if (!point || !this.pointJournaled(point)) { this.invalidatePoint(address, generation) }
+        }
+        this.invalidateStaleScalars([...points.values()])
+        if (!live) {
+            for (const profile of this.readablePoints.values()) { this.invalidateReadable(profile) }
             return
         }
+        this.invalidateStaleReadable()
+        this.publishTechnicalSnapshot(points.values(), source.store, true, generation)
+        this.publishReadableSnapshot(null, points)
+    }
+
+    prepareReplay(discoveryText) {
+        const source = this.readableSource
+        const generation = this.inventory?.generation ?? 0
+        const current = source && !source.store.closed && this.inventory?.valid && source.store.generation === generation
+        this.validAddresses.clear()
         this.preparingReplay = true
         try {
-            this.prepareTechnicalReplay()
-            const source = this.readableSource
-            if (!this.ready || !source || source.store.closed || source.store.generation !== source.generation ||
-                source.generation !== this.inventory?.generation || !this.inventory.valid) {
-                for (const profile of this.readablePoints.values()) {
-                    this.invalidateReadable(profile)
-                }
-            } else {
-                this.invalidateStaleReadable()
-                this.publishReadableSnapshot()
-            }
+            if (discoveryText) { this.emit('discovery', discoveryText, 'json-text') }
+            this.publishTechnicalSnapshot(this.sortedPoints, source?.store, current, generation)
+            const complete = this.discovery?.phase === 'complete'
+            const coverage = this.discovery?.occupancy.summary()
+            this.emit('status', {generation, live: !!this.inventory?.valid, scanComplete: complete,
+                stateSync: !!(complete && current && coverage.inputs > 0 && coverage.outputs > 0 &&
+                    this.validAddresses.size === this.known.size)})
         } finally {
             this.preparingReplay = false
         }
@@ -289,13 +306,15 @@ export default class NativePublisher {
     start() {
         this.ready = false
         this.removeBeforeReplay = this.mqtt.onBeforeReplay?.(() => {
-            if (this.resetRecoveryEpoch()) { this.prepareReadableReplay() }
+            const discoveryText = this.last.get(`${this.base}/discovery`)
+            if (this.resetRecoveryEpoch()) { this.prepareReplay(discoveryText) }
         })
         this.receiveInventory = (topic, message, packet) => {
             if (this.closed || !this.mqtt.isConnected()) { return }
             if (topic === `${this.base}/inventory` && packet?.retain) {
                 const hash = createHash('sha256').update(message).digest('hex')
-                if (this.ready && !this.priorHashes.has(hash)) {
+                if (this.ready) {
+                    if (this.priorHashes.has(hash)) { return }
                     this.rejectRecovery()
                     this.diagnose('inventory-recovery-ordering-violation: publication paused')
                 }
@@ -327,9 +346,15 @@ export default class NativePublisher {
         this.recoveryRejected = false
         this.ready = false
         clearTimeout(this.readTimer)
-        // Never replay an unrecovered inventory over broker cleanup knowledge.
-        this.mqtt.forgetPublications(`${this.base}/inventory`, true)
-        this.last.delete(`${this.base}/inventory`)
+        this.cancelCleanupRetry()
+        // The new connection may point to an empty broker. Rebuild state only
+        // after restoring this connection's journal or acknowledging a new one.
+        this.forgetJournalPublications()
+        this.committedInventoryText = null
+        this.pointDurable.clear()
+        this.pointProfileDurable.clear()
+        this.scalarDurable.clear()
+        this.readableDurable.clear()
         return true
     }
 
@@ -339,7 +364,14 @@ export default class NativePublisher {
         this.ready = false
         this.recovery = null
         clearTimeout(this.readTimer)
+        this.cancelCleanupRetry()
+        this.forgetJournalPublications()
+    }
+
+    forgetJournalPublications() {
         this.mqtt.forgetPublications(`${this.base}/inventory`, true)
+        for (const topic of this.last.keys()) { this.mqtt.forgetPublications(topic, true) }
+        this.last.clear()
     }
 
     beginRecovery() {
@@ -420,16 +452,23 @@ export default class NativePublisher {
             const profiles = [...pointProfiles, ...prior.points.filter(validProfile)]
             const scoped = new Set(profiles.map(profile => profile.address))
             for (const profile of profiles) {
-                this.pointProfiles.set(`${profile.ext}:${profile.address}`, {address: profile.address, ext: profile.ext})
+                const key = `${profile.ext}:${profile.address}`
+                this.pointProfiles.set(key, {address: profile.address, ext: profile.ext})
+                this.pointProfileDurable.add(key)
             }
             for (const point of prior.points.filter(point => point.kind === 'unsupported_overlap')) {
-                for (const ext of [0x71, 0x72]) { this.pointProfiles.set(`${ext}:${point.address}`, {address: point.address, ext}) }
+                for (const ext of [0x71, 0x72]) {
+                    const key = `${ext}:${point.address}`
+                    this.pointProfiles.set(key, {address: point.address, ext})
+                    this.pointProfileDurable.add(key)
+                }
             }
             const journalAddresses = new Set([...addresses, ...unscoped, ...scoped,
                 ...scalarPoints.map(profile => profile.address), ...readablePoints.map(profile => profile.address)])
             for (const address of unscoped) { this.unscopedAddresses.add(address) }
             for (const address of journalAddresses) {
                 this.remembered.add(address)
+                this.pointDurable.add(address)
                 if (!scoped.has(address)) { this.unscopedAddresses.add(address) }
             }
             for (const profile of readablePoints) {
@@ -438,24 +477,12 @@ export default class NativePublisher {
                 this.readablePoints.set(readableKey(safe), safe)
                 this.readableDurable.add(readableKey(safe))
             }
-            this.invalidateStaleReadable()
             for (const profile of scalarPoints) {
                 const safe = { address: profile.address, group: profile.group }
                 this.scalarPoints.set(profileKey(safe), safe)
+                this.scalarDurable.add(profileKey(safe))
             }
-            this.invalidateStaleScalars([...this.known.values()])
-            // Incomplete scans and interrupted deletions can leave old JSON
-            // values at addresses known only through the journal.
-            for (const address of journalAddresses) {
-                if (!this.known.has(address)) {
-                    const hex = addressHex(address)
-                    this.emit(`points/${hex}/state`, {
-                        address, addressHex: hex, name: null,
-                        nameStatus: 'unknown', kind: null, state: null, rawBit: null,
-                        active: null, valid: false, generation: this.inventory?.generation ?? 0,
-                    })
-                }
-            }
+            if (this.ready) { this.refreshJournaledStates() }
             if (this.inventory) {
                 this.setInventory(this.inventory, this.authoritative)
             }
@@ -472,10 +499,9 @@ export default class NativePublisher {
         clearTimeout(this.readTimer)
         this.ready = true
         this.planReadable()
-        this.invalidateStaleReadable()
+        this.refreshJournaledStates()
         if (this.inventory) {
             this.setInventory(this.inventory, this.authoritative)
-            this.publishReadableSnapshot()
         }
     }
 
@@ -499,10 +525,7 @@ export default class NativePublisher {
         this.inventory = next
         this.inventoryText = text
         this.authoritative = authoritative
-        if (this.ready) {
-            if (!this.cleaning) { this.emit('inventory', text, 'json-text') }
-            this.cleanup()
-        }
+        this.cleanup()
     }
 
     absenceProof(address, ext) {
@@ -514,7 +537,7 @@ export default class NativePublisher {
     }
 
     jsonAbsenceProof(address) {
-        if (this.known.has(address)) { return false }
+        if (this.known.has(address) || this.discovery?.points.has(address)) { return false }
         const extensions = new Set([0x71, 0x72].filter(ext => this.pointProfiles.has(`${ext}:${address}`)))
         if (this.unscopedAddresses.has(address) || !extensions.size) {
             extensions.add(0x71)
@@ -524,20 +547,22 @@ export default class NativePublisher {
     }
 
     cleanup() {
+        const inventory = this.inventory
+        if (this.closed || !this.ready || !inventory || this.cleanupRetry || !this.mqtt.isConnected()) { return }
         if (this.cleaning) {
             this.cleanupRequested = true
             return
         }
         this.cleanupRequested = false
-        const inventory = this.inventory
-        const points = new Map((inventory?.points ?? []).map(point => [point.address, point]))
+        const points = new Map(inventory.points.map(point => [point.address, point]))
         const desired = new Set([...points.values()].map(scalarProfile).filter(Boolean).map(profileKey))
-        const stale = (inventory?.scalarPoints ?? []).filter(profile => !desired.has(profileKey(profile)) &&
+        const stale = inventory.scalarPoints.filter(profile => inventory.valid && !desired.has(profileKey(profile)) &&
             this.absenceProof(profile.address, profile.group === 'inputs' ? 0x71 : 0x72))
-        const removed = (inventory?.cleanupAddresses ?? []).filter(address => this.jsonAbsenceProof(address))
+        const removed = inventory.cleanupAddresses.filter(address => inventory.valid && this.jsonAbsenceProof(address))
         const replacements = new Map()
         const areaFolder = this.resolveSecurityFolder(points)
-        const retired = (inventory?.readablePoints ?? []).filter(profile => {
+        const retired = inventory.readablePoints.filter(profile => {
+            if (!inventory.valid) { return false }
             const replacement = this.readableReplacement(profile, points, areaFolder)
             if (replacement && readableKey(replacement) === readableKey(profile)) {
                 return false
@@ -550,22 +575,21 @@ export default class NativePublisher {
             }
             return this.absenceProof(profile.address, profile.group === 'inputs' ? 0x71 : 0x72)
         })
-        const uncommitted = (inventory?.readablePoints ?? []).some(profile => !this.readableDurable.has(readableKey(profile)))
-        if (this.closed || !this.ready || !inventory?.valid ||
-            !(removed.length || stale.length || retired.length || uncommitted) || !this.mqtt.isConnected()) {
-            return
-        }
+        const retiring = removed.length || stale.length || retired.length
+        if (!retiring && this.inventoryText === this.committedInventoryText) { return }
         const revision = this.revision
         const inventoryText = this.inventoryText
         const proof = this.discovery?.occupancy
         const proofVersion = proof?.version
         const needsAbsence = removed.length || stale.length || retired.some(profile => !replacements.has(readableKey(profile)))
         const epoch = this.mqtt.connectionEpoch
-        const current = () => !this.closed && this.ready && !this.recoveryRejected && this.revision === revision &&
+        const scopeCurrent = () => !this.closed && this.ready && !this.recoveryRejected &&
+            this.inventory?.generation === inventory.generation &&
+            (!this.readableSource || this.readableSource.store.generation === inventory.generation && !this.readableSource.store.closed) &&
+            epoch === this.mqtt.connectionEpoch && this.mqtt.isConnected()
+        const current = () => scopeCurrent() && this.revision === revision &&
             this.discovery?.occupancy === proof && proof?.version === proofVersion &&
-            (!needsAbsence || proof?.closed && this.discovery?.phase !== 'occupancy') && this.inventory?.valid &&
-            epoch === this.mqtt.connectionEpoch && this.mqtt.isConnected() &&
-            this.readableSource?.store.generation === inventory.generation && !this.readableSource.store.closed
+            (!needsAbsence || proof?.closed && this.discovery?.phase !== 'occupancy') && this.inventory?.valid
         const replacementCurrent = (obsolete, expected) => {
             const livePoints = this.discovery.points
             const folder = obsolete.group === 'security_areas' ? this.resolveSecurityFolder(livePoints) : undefined
@@ -584,36 +608,49 @@ export default class NativePublisher {
         const readable = retired.flatMap(readableSuffixes)
         const replacementBySuffix = new Map(retired.flatMap(profile =>
             readableSuffixes(profile).map(suffix => [suffix, profile])))
-        const readableSet = new Set(readable)
         const retiredKeys = new Set(retired.map(readableKey))
         const removedAddresses = new Set(removed)
         const staleKeys = new Set(stale.map(profileKey))
         let failed = false
-        clearTimeout(this.cleanupRetry)
-        this.cleanupRetry = null
         this.cleaning = (async () => {
             // Journal first. A rename also ACKs its replacement before clearing
             // old leaves. No cleanup operation can target outside validated paths.
             await this.mqtt.publish(`${this.base}/inventory`, inventoryText, {qos: 1, retain: true}, {retry: false})
-            if (!current()) {
-                return
-            }
+            if (!scopeCurrent()) { return }
+            this.committedInventoryText = inventoryText
+            for (const point of inventory.points) { this.pointDurable.add(point.address) }
+            for (const address of inventory.cleanupAddresses) { this.pointDurable.add(address) }
+            for (const profile of inventory.pointProfiles) { this.pointProfileDurable.add(`${profile.ext}:${profile.address}`) }
+            for (const profile of inventory.scalarPoints) { this.scalarDurable.add(profileKey(profile)) }
             for (const profile of inventory.readablePoints) {
                 this.readableDurable.add(readableKey(profile))
             }
-            this.publishReadableSnapshot()
-            if (!(removed.length || stale.length || retired.length)) {
-                return // Creation needs one journal ACK, no redundant final write.
-            }
+            this.refreshJournaledStates()
+            if (!retiring || !current()) { return }
             const uniqueReplacements = new Map([...replacements.values()].map(profile => [readableKey(profile), profile]))
             for (const profile of uniqueReplacements.values()) {
                 for (const suffix of readableSuffixes(profile)) {
                     if (!current() || !replacementCurrent(profile, profile)) {
                         return
                     }
-                    await this.mqtt.publish(`${this.base}/${suffix}`, this.last.get(`${this.base}/${suffix}`) ?? 'UNKNOWN',
-                        {qos: 1, retain: true, payloadFormat: 'scalar'})
+                    const topic = `${this.base}/${suffix}`
+                    const value = this.last.get(topic) ?? 'UNKNOWN'
+                    this.last.set(topic, value)
+                    this.clearedSuffixes.delete(suffix)
+                    await this.mqtt.publish(topic, value, {qos: 1, retain: true, payloadFormat: 'scalar'})
                 }
+            }
+            if (!current() || !replacementsCurrent()) { return }
+            // Pause writes to retiring identities until a journal acknowledges
+            // them again. A superseding snapshot can make them current mid-clear.
+            this.committedInventoryText = null
+            for (const address of removedAddresses) { this.pointDurable.delete(address) }
+            for (const key of staleKeys) { this.scalarDurable.delete(key) }
+            for (const key of retiredKeys) { this.readableDurable.delete(key) }
+            for (const suffix of [...technical, ...readable]) {
+                const topic = `${this.base}/${suffix}`
+                this.mqtt.forgetPublications(topic, true)
+                this.last.delete(topic)
             }
             for (const suffix of [...technical, ...readable]) {
                 const obsolete = replacementBySuffix.get(suffix)
@@ -625,12 +662,8 @@ export default class NativePublisher {
                 if (!current() || replacement && !replacementCurrent(obsolete, replacement)) {
                     return
                 }
-                if (readableSet.has(suffix)) {
-                    // Exact cancellation matters: a leaf name can be a prefix of
-                    // another valid name. Never cancel an unrelated publication.
-                    this.mqtt.forgetPublications(`${this.base}/${suffix}`, true)
-                }
                 await this.mqtt.publish(`${this.base}/${suffix}`, Buffer.alloc(0), {qos: 1, retain: true}, {retry: false})
+                if (epoch === this.mqtt.connectionEpoch) { this.clearedSuffixes.add(suffix) }
             }
             if (!current() || !replacementsCurrent()) {
                 return
@@ -646,7 +679,10 @@ export default class NativePublisher {
                 for (const address of removed) {
                     this.remembered.delete(address)
                     this.unscopedAddresses.delete(address)
-                    for (const ext of [0x71, 0x72]) { this.pointProfiles.delete(`${ext}:${address}`) }
+                    for (const ext of [0x71, 0x72]) {
+                        this.pointProfiles.delete(`${ext}:${address}`)
+                        this.pointProfileDurable.delete(`${ext}:${address}`)
+                    }
                 }
                 for (const profile of stale) {
                     this.scalarPoints.delete(profileKey(profile))
@@ -659,34 +695,42 @@ export default class NativePublisher {
                     const topic = `${this.base}/${suffix}`
                     this.mqtt.forgetPublications(topic, true)
                     this.last.delete(topic)
+                    this.clearedSuffixes.delete(suffix)
                 }
                 this.inventory = final
                 this.inventoryText = finalText
-                this.last.set(`${this.base}/inventory`, finalText)
+                this.committedInventoryText = finalText
             }
         })().catch(error => {
             failed = true
-            if (current()) { this.diagnose(`retained-cleanup-failed: ${error.message}`) }
+            if (scopeCurrent()) { this.diagnose(`retained-cleanup-failed: ${error.message}`) }
         }).finally(() => {
             this.cleaning = null
-            if (failed && this.ready && !this.closed && this.mqtt.isConnected()) {
-                const delay = Math.min(30000, 1000 * 2 ** Math.min(this.cleanupAttempt++, 5))
-                this.cleanupRetry = setTimeout(() => { this.cleanupRetry = null; this.cleanup() }, delay)
-                this.cleanupRetry.unref?.()
-            } else if (!failed) { this.cleanupAttempt = 0 }
-            const retry = (!failed || !current()) && (this.cleanupRequested || revision !== this.revision || epoch !== this.mqtt.connectionEpoch)
+            const retry = this.cleanupRequested || revision !== this.revision || epoch !== this.mqtt.connectionEpoch
             this.cleanupRequested = false
-            if (retry && this.ready && !this.closed && this.mqtt.isConnected()) {
-                this.emit('inventory', this.inventoryText, 'json-text')
-                this.cleanup()
+            if (failed && scopeCurrent()) {
+                const delay = Math.min(30000, 1000 * 2 ** Math.min(this.cleanupAttempt++, 5))
+                this.cleanupRetry = setTimeout(() => {
+                    this.cleanupRetry = null
+                    if (scopeCurrent()) { this.cleanup() }
+                }, delay)
+                this.cleanupRetry.unref?.()
+            } else {
+                this.cleanupAttempt = 0
+                if (retry) { this.cleanup() }
             }
         })
     }
 
-    invalidate(generation) {
-        this.revision++
+    cancelCleanupRetry() {
         clearTimeout(this.cleanupRetry)
         this.cleanupRetry = null
+        this.cleanupAttempt = 0
+    }
+
+    invalidate(generation) {
+        this.revision++
+        this.cancelCleanupRetry()
         this.authoritative = false
         this.validAddresses.clear()
         this.readableSource = null
@@ -698,9 +742,8 @@ export default class NativePublisher {
         for (const profile of this.scalarPoints.values()) {
             this.invalidateScalar(profile)
         }
-        for (const point of this.known.values()) {
-            this.emit(`points/${point.addressHex}/state`, { ...point, generation,
-                state: null, rawBit: null, active: null, valid: false })
+        for (const address of this.pointDurable) {
+            this.invalidatePoint(address, generation, this.known.get(address))
         }
         this.setInventory({ schema: 1, panel: 'complex400', scope: this.base,
             generation, valid: false, points: [] }, false)
@@ -711,7 +754,7 @@ export default class NativePublisher {
         this.closed = true
         this.revision++
         clearTimeout(this.readTimer)
-        clearTimeout(this.cleanupRetry)
+        this.cancelCleanupRetry()
         this.removeConnected?.()
         this.removeBeforeReplay?.()
         this.mqtt.removeMessageListener?.(this.receiveInventory)

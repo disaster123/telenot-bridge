@@ -312,7 +312,7 @@ describe('AP13 readable rename and retained lifecycle', () => {
         await initiating
         expect(clears()).toHaveLength(0)
         expect(latest('Lesbar/Meldegruppen/Alt__0007')).toBe('UNKNOWN')
-        expect(latest('Lesbar/Meldegruppen/Neu__0007')).toBeUndefined()
+        expect(latest('Lesbar/Meldegruppen/Neu__0007')).toBe('UNKNOWN')
         expect(p.inventory.readablePoints).toHaveLength(2)
     })
 })

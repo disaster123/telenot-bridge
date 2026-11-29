@@ -511,6 +511,7 @@ it('F17 replays JSON and scalar state on MQTT reconnect without GMS rediscovery 
         client.emit('offline')
         client.connected = true
         client.emit('connect')
+        await jest.advanceTimersByTimeAsync(0)
         await handler.flushPublication(`${config.Connection.mqttConfig.publishTopic}/native/points/0000/state`)
         expect(panel.socketManager.sendData).toHaveBeenCalledTimes(count)
         const topic = `${config.Connection.mqttConfig.publishTopic}/native/points/0000/state`
@@ -528,6 +529,7 @@ it('F17 replays JSON and scalar state on MQTT reconnect without GMS rediscovery 
         await jest.advanceTimersByTimeAsync(1)
         client.connected = true
         client.emit('connect')
+        await jest.advanceTimersByTimeAsync(0)
         await handler.flushPublication(`${scalar}/state`)
         await handler.flushPublication(`${scalar}/valid`)
         expect(client.publish.mock.calls.filter(([t]) => t === `${scalar}/state`).at(-1)[1]).toBe('UNKNOWN')
@@ -609,6 +611,7 @@ it('AP13 journals readable renames across MQTT epochs, cancels exact old paths a
         p.invalidate(store.generation)
         client.connected = true
         client.emit('connect')
+        await jest.advanceTimersByTimeAsync(0)
         await handler.flushPublication(next)
         expect(handler.latestPublications.get(next).message).toBe('UNKNOWN')
     } finally {
@@ -647,6 +650,7 @@ it('AP13 samples actual readable freshness before reconnect replay when expiry c
         const before = client.publish.mock.calls.length
         client.connected = true
         client.emit('connect')
+        await jest.advanceTimersByTimeAsync(0)
         await handler.flushPublication(readable)
         const replay = client.publish.mock.calls.slice(before).filter(([topic]) => topic === readable)
         expect(replay.map(([, value]) => value)).toEqual(['UNKNOWN'])

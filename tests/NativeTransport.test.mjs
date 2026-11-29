@@ -45,6 +45,9 @@ describe.each(['TCP', 'serial'])('native discovery over %s', transport => {
             subscribe: jest.fn().mockResolvedValue(), removeAllListeners: jest.fn(), queuePublish: jest.fn(),
             publish: jest.fn().mockResolvedValue(), forgetPublications: jest.fn(), isConnected: () => true}
         p = new Telenot(logger, mqtt)
+        mqtt.publish.mockImplementation(async (topic, value) => {
+            if (topic.endsWith('/_recovery')) { p.native.publisher.receiveInventory(topic, value, {retain: false}) }
+        })
         await p.init()
         const w = transport === 'serial' ? serial : tcp
         if (transport === 'serial') w.emit('open')
