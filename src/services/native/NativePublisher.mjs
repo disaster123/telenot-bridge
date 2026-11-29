@@ -1,3 +1,4 @@
+import {randomUUID, createHash} from 'node:crypto'
 import { addressHex } from './Protocol.mjs'
 import { MAX_READABLE_POINTS, readableProfile, validReadableProfile, readableKey, readableSuffixes, readableValues } from './ReadablePoints.mjs'
 import { scalarProfile, validScalarProfile, profileKey, scalarPrefix, scalarFields, scalarValues } from './ScalarPoints.mjs'
@@ -12,7 +13,12 @@ export default class NativePublisher {
         this.closed = false
         this.remembered = new Set()
         this.revision = 0
-        this.ready = true
+        this.ready = false
+        this.recovery = null
+        this.recoveryRejected = false
+        this.priorHashes = new Set()
+        this.cleanupRetry = null
+        this.cleanupAttempt = 0
         this.cleaning = null
         this.inventory = null
         this.scalarPoints = new Map()
@@ -182,24 +188,72 @@ export default class NativePublisher {
 
     start() {
         this.ready = false
-        this.removeBeforeReplay = this.mqtt.onBeforeReplay?.(() => this.prepareReadableReplay())
+        this.removeBeforeReplay = this.mqtt.onBeforeReplay?.(() => {
+            this.ready = false
+            this.recovery = null
+            // Never replay an unrecovered inventory over broker cleanup knowledge.
+            this.mqtt.forgetPublications(`${this.base}/inventory`, true)
+            this.prepareReadableReplay()
+        })
         this.receiveInventory = (topic, message, packet) => {
-            if (topic !== `${this.base}/inventory` || !packet?.retain) {
-                return
+            if (this.closed || !this.mqtt.isConnected()) { return }
+            if (topic === `${this.base}/inventory` && packet?.retain) {
+                const hash = createHash('sha256').update(message).digest('hex')
+                if (this.ready && !this.priorHashes.has(hash)) {
+                    this.ready = false
+                    this.recoveryRejected = true
+                    this.mqtt.forgetPublications(`${this.base}/inventory`, true)
+                    this.diagnose('inventory-recovery-ordering-violation: publication paused')
+                }
+                if (!this.readPrior(message)) {
+                    this.recoveryRejected = true
+                    this.ready = false
+                    clearTimeout(this.readTimer)
+                } else if (this.priorHashes.size < 32) {
+                    this.priorHashes.add(hash)
+                }
+            } else if (topic === `${this.base}/_recovery` && !packet?.retain &&
+                this.recovery && message === this.recovery.token && this.recovery.epoch === this.mqtt.connectionEpoch) {
+                this.recovery.echo = true
+                this.finishRead()
             }
-            this.readPrior(message)
-            this.finishRead()
         }
         this.mqtt.onMessage(this.receiveInventory)
         this.removeConnected = this.mqtt.onConnected(() => {
             this.cleanupRequested = true
-            this.cleanup()
+            this.beginRecovery()
         })
-        // Reading is asynchronous and never holds the panel wire. A late retained
-        // packet is still merged into the journal after this bounded startup wait.
-        this.readTimer = setTimeout(() => this.finishRead(), 1000)
+        this.beginRecovery()
+    }
+
+    beginRecovery() {
+        clearTimeout(this.readTimer)
+        if (this.closed || this.ready || this.recoveryRejected || !this.mqtt.isConnected()) { return }
+        if (this.priorEpoch !== this.mqtt.connectionEpoch) {
+            this.priorHashes.clear()
+            this.priorEpoch = this.mqtt.connectionEpoch
+        }
+        this.mqtt.forgetPublications(`${this.base}/_recovery`, true)
+        const recovery = {epoch: this.mqtt.connectionEpoch, token: randomUUID(), echo: false, ack: false}
+        this.recovery = recovery
+        // A timeout never means an empty broker. Retry only the nonretained probe;
+        // all journal/new-readable publication remains blocked until its barrier.
+        this.readTimer = setTimeout(() => {
+            this.diagnose('inventory-recovery-waiting: journal publication paused')
+            this.beginRecovery()
+        }, 10000)
         this.readTimer.unref?.()
-        this.mqtt.subscribe(`${this.base}/inventory`).catch(error => this.diagnose(`inventory-subscribe: ${error.message}`))
+        ;(async () => {
+            await this.mqtt.subscribe(`${this.base}/inventory`, {qos: 1})
+            await this.mqtt.subscribe(`${this.base}/_recovery`, {qos: 1})
+            if (this.closed || this.recovery !== recovery || recovery.epoch !== this.mqtt.connectionEpoch) { return }
+            await this.mqtt.publish(`${this.base}/_recovery`, recovery.token,
+                {qos: 1, retain: false, payloadFormat: 'scalar'})
+            if (this.recovery === recovery && recovery.epoch === this.mqtt.connectionEpoch) {
+                recovery.ack = true
+                this.finishRead()
+            }
+        })().catch(error => this.diagnose(`inventory-recovery-failed: ${error.message}`))
     }
 
     readPrior(message) {
@@ -262,12 +316,16 @@ export default class NativePublisher {
             if (this.inventory) {
                 this.setInventory(this.inventory, this.authoritative)
             }
+            return true
         } catch (error) {
             this.diagnose(`retained-inventory-rejected: ${error.message}`)
+            return false
         }
     }
 
     finishRead() {
+        if (this.closed || this.ready || this.recoveryRejected || !this.recovery?.echo || !this.recovery.ack ||
+            this.recovery.epoch !== this.mqtt.connectionEpoch || !this.mqtt.isConnected()) { return }
         clearTimeout(this.readTimer)
         this.ready = true
         this.planReadable()
@@ -295,7 +353,7 @@ export default class NativePublisher {
         this.inventory = next
         this.authoritative = authoritative
         if (this.ready) {
-            this.emit('inventory', next)
+            if (!this.cleaning) { this.emit('inventory', next) }
             this.cleanup()
         }
     }
@@ -332,7 +390,7 @@ export default class NativePublisher {
         }
         const revision = this.revision
         const epoch = this.mqtt.connectionEpoch
-        const current = () => !this.closed && this.revision === revision && this.inventory?.valid &&
+        const current = () => !this.closed && this.ready && !this.recoveryRejected && this.revision === revision && this.inventory?.valid &&
             epoch === this.mqtt.connectionEpoch && this.mqtt.isConnected() &&
             this.readableSource?.store.generation === inventory.generation && !this.readableSource.store.closed
         const replacementCurrent = profile => {
@@ -351,6 +409,8 @@ export default class NativePublisher {
         const removedAddresses = new Set(removed)
         const staleKeys = new Set(stale.map(profileKey))
         let failed = false
+        clearTimeout(this.cleanupRetry)
+        this.cleanupRetry = null
         this.cleaning = (async () => {
             // Journal first. A rename also ACKs its replacement before clearing
             // old leaves. No cleanup operation can target outside validated paths.
@@ -415,12 +475,18 @@ export default class NativePublisher {
             }
         })().catch(error => {
             failed = true
-            this.diagnose(`retained-cleanup-failed: ${error.message}`)
+            if (current()) { this.diagnose(`retained-cleanup-failed: ${error.message}`) }
         }).finally(() => {
             this.cleaning = null
-            const retry = this.cleanupRequested || !failed && revision !== this.revision
+            if (failed && this.ready && !this.closed && this.mqtt.isConnected()) {
+                const delay = Math.min(30000, 1000 * 2 ** Math.min(this.cleanupAttempt++, 5))
+                this.cleanupRetry = setTimeout(() => { this.cleanupRetry = null; this.cleanup() }, delay)
+                this.cleanupRetry.unref?.()
+            } else if (!failed) { this.cleanupAttempt = 0 }
+            const retry = (!failed || !current()) && (this.cleanupRequested || revision !== this.revision || epoch !== this.mqtt.connectionEpoch)
             this.cleanupRequested = false
-            if (retry && !this.closed && this.mqtt.isConnected()) {
+            if (retry && this.ready && !this.closed && this.mqtt.isConnected()) {
+                this.emit('inventory', this.inventory)
                 this.cleanup()
             }
         })
@@ -428,6 +494,8 @@ export default class NativePublisher {
 
     invalidate(generation) {
         this.revision++
+        clearTimeout(this.cleanupRetry)
+        this.cleanupRetry = null
         this.authoritative = false
         this.readableSource = null
         this.mqtt.forgetPublications?.(`${this.base}/`)
@@ -451,6 +519,7 @@ export default class NativePublisher {
         this.closed = true
         this.revision++
         clearTimeout(this.readTimer)
+        clearTimeout(this.cleanupRetry)
         this.removeConnected?.()
         this.removeBeforeReplay?.()
         this.mqtt.removeMessageListener?.(this.receiveInventory)

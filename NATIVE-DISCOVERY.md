@@ -124,11 +124,11 @@ are not periodically repeated.
 ## Retained cleanup and coverage limits
 
 The bridge subscribes to its exact retained native inventory before replacing it.
-A bounded one-second startup read does not block the wire; late retained deliveries
-are still merged. Only schema 1, complex400, the exact topic scope, and valid numeric
-16-bit addresses with matching hex encoding are accepted. Prior-process point
-states are invalidated until current coverage exists. Arbitrary retained topic
-strings are never trusted for deletion.
+Journal recovery never treats a timeout or SUBACK as absence proof. Before any
+inventory or new readable publication, the exact inventory subscription at QoS1
+and a nonretained nonce barrier must finish; MQTT reconnect repeats recovery before
+inventory replay. See [F2/F4 guarantees and broker limits](REVIEW-FOLLOWUPS.md).
+Panel traffic and technical current-state ingestion never wait for this barrier.
 
 Receiving both extensions does **not** prove complete coverage. Coverage is counted
 per address across all blocks. The reference establishes the output window

@@ -9,8 +9,13 @@ let client, handler, logger
 beforeEach(() => {
     client = new EventEmitter()
     client.connected = false
-    client.publish = jest.fn((topic, message, options, callback) => callback?.())
-    client.subscribe = jest.fn((topic, callback) => callback())
+    client.publish = jest.fn((topic, message, options, callback) => {
+        if (topic.endsWith('/_recovery') && !options.retain) {
+            Promise.resolve().then(() => client.emit('message', topic, Buffer.from(message), {retain: false}))
+        }
+        callback?.()
+    })
+    client.subscribe = jest.fn((topic, options, callback) => (callback ?? options)())
     client.end = jest.fn((force, callback) => callback?.())
     logger = Object.fromEntries(['info', 'error', 'warn', 'debug'].map((key) => [key, jest.fn()]))
     mqtt.connect.mockReset().mockReturnValue(client)
@@ -326,7 +331,7 @@ it('F13 subscribes once per connection through panel initialization without losi
     handler.setTelenotInstance(panel)
     await panel.init()
     const other = jest.fn()
-    handler.onMessage(other)
+    handler.onMessage((topic, ...args) => {if (topic === commandTopic) other(...args)})
     for (let connection = 1; connection <= 3; connection++) {
         await Promise.all([handler.subscribe(commandTopic), handler.subscribe(commandTopic)])
         expect(
@@ -571,6 +576,9 @@ it('AP13 journals readable renames across MQTT epochs, cancels exact old paths a
         let late
         let hold = true
         client.publish.mockImplementation((topic, value, options, cb) => {
+            if (topic.endsWith('/_recovery')) {
+                Promise.resolve().then(() => client.emit('message', topic, Buffer.from(value), {retain: false}))
+            }
             if (topic === inventory && hold) {hold = false; late = cb}
             else cb?.()
         })
@@ -582,7 +590,7 @@ it('AP13 journals readable renames across MQTT epochs, cancels exact old paths a
         client.emit('offline')
         client.connected = true
         client.emit('connect')
-        for (let n = 0; n < 20 && p.cleaning; n++) await p.cleaning
+        for (let n = 0; n < 30; n++) {await Promise.resolve(); if (p.cleaning) await p.cleaning}
         late()
         expect(p.cleaning).toBeNull()
         expect(p.inventory.readablePoints.map(profile => profile.token)).toEqual(['Neu__0007'])
@@ -741,4 +749,31 @@ it('F1 rejects retained command replays before every listener across reconnect, 
         client.connected = true; client.emit('connect')
     }
     await handler.close()
+})
+
+it('F4 retries an unchanged retained value while connected, then cancels old retries on reset/close', async () => {
+    await start()
+    const topic = 'anonymous/native/inputs/0000/state'
+    const original = client.publish.getMockImplementation()
+    let failures = 2
+    client.publish.mockImplementation((t, message, options, callback) => {
+        if (t === topic && failures-- > 0) callback(new Error('temporary'))
+        else original(t, message, options, callback)
+    })
+    handler.queuePublish(topic, 'ON', {qos: 1, retain: true, payloadFormat: 'scalar'})
+    await jest.advanceTimersByTimeAsync(1)
+    expect(handler.retryTopics.size).toBe(1)
+    await jest.advanceTimersByTimeAsync(3000)
+    expect(handler.latestPublications.get(topic).published).toBe(handler.latestPublications.get(topic).version)
+    expect(client.publish.mock.calls.filter(([t]) => t === topic)).toHaveLength(3)
+    failures = 100
+    handler.queuePublish(topic, 'OFF', {qos: 1, retain: true, payloadFormat: 'scalar'})
+    await jest.advanceTimersByTimeAsync(1)
+    handler.forgetPublications(topic, true)
+    const count = client.publish.mock.calls.length
+    await jest.advanceTimersByTimeAsync(60000)
+    expect(client.publish.mock.calls.length).toBe(count)
+    await handler.close()
+    expect(handler.retryTimer).toBeNull()
+    expect(handler.retryTopics.size).toBe(0)
 })

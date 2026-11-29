@@ -15,6 +15,7 @@ function setup() {
         onConnected: jest.fn(cb => {mqtt.reconnect = cb; return () => {}})}
     const diagnose = jest.fn()
     const p = new Publisher(mqtt, 'anonymous', {diagnose})
+    p.ready = true // Isolated publication tests start after successful journal recovery.
     const d = new Discovery()
     const s = new Store()
     const add = (address = 7, ext = 0x71, name = 'Kontakt Küche', nameStatus = 'known') => {
@@ -208,6 +209,8 @@ describe('AP13 readable rename and retained lifecycle', () => {
         expect(writes.some(w => w.topic.includes('/Lesbar/'))).toBe(false)
         const old = readableProfile({address: 7, ext: 0x71, device: 0, kind: 'input', name: 'Alt', nameStatus: 'known'})
         p.receiveInventory(`${p.base}/inventory`, prior([old]), {retain: true})
+        for (let i = 0; i < 10; i++) await Promise.resolve()
+        p.receiveInventory(`${p.base}/_recovery`, p.recovery.token, {retain: false})
         await settle(p)
         expect(latest('Lesbar/Meldegruppen/Neu__0007')).toBe('ON')
         expect(p.inventory.readablePoints.map(readableKey)).toEqual(['Lesbar/Meldegruppen/Neu__0007'])

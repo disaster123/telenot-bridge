@@ -20,6 +20,9 @@ class MqttHandler {
         this.mqttPublisher = null
         this.messageListeners = []
         this.subscriptions = new Set()
+        this.subscriptionOptions = new Map()
+        this.retryTopics = new Map()
+        this.retryTimer = null
         this.connectionSubscriptions = new Map()
         this.latestPublications = new Map()
         this.panelDeadline = 0
@@ -89,6 +92,9 @@ class MqttHandler {
                 this.connectionSubscriptions = new Map()
                 this._isConnected = true
                 connectedOnce = true
+                clearTimeout(this.retryTimer)
+                this.retryTimer = null
+                this.retryTopics.clear()
                 this.logger.info('Connected to MQTT broker')
                 for (const listener of this.beforeReplayListeners) {
                     listener()
@@ -105,7 +111,7 @@ class MqttHandler {
                     )
                 }
                 for (const topic of this.subscriptions) {
-                    this.subscribe(topic).catch((error) =>
+                    this.subscribe(topic, this.subscriptionOptions.get(topic)).catch((error) =>
                         this.logger.error(`Subscription failed: ${error}`),
                     )
                 }
@@ -125,6 +131,9 @@ class MqttHandler {
             for (const event of ['close', 'offline']) {
                 this.mqttClient.on(event, () => {
                     this.connectionEpoch++
+                    clearTimeout(this.retryTimer)
+                    this.retryTimer = null
+                    this.retryTopics.clear()
                     this._isConnected = false
                     this.mqttPublisher.cancelPending(new Error('MQTT connection lost'))
                     this.logger.info(`MQTT connection ${event}`)
@@ -213,8 +222,9 @@ class MqttHandler {
      * @param {string} topic - The topic to subscribe to.
      * @returns {Promise<void>}
      */
-    subscribe(topic) {
+    subscribe(topic, options = this.subscriptionOptions.get(topic)) {
         this.subscriptions.add(topic)
+        if (options) { this.subscriptionOptions.set(topic, options) }
         const subscriptions = this.connectionSubscriptions
         if (subscriptions.has(topic)) {
             return subscriptions.get(topic)
@@ -224,7 +234,9 @@ class MqttHandler {
                 reject(new Error('Not connected to MQTT broker'))
                 return
             }
-            this.mqttClient.subscribe(topic, (err) => {
+            const subscribed = (err, granted) => {
+                if (!err && options?.qos === 1 && granted?.some(grant => grant.qos !== 1)) { err = new Error('MQTT recovery requires QoS1 subscription') }
+                if (!err && granted?.some(grant => grant.qos === 128)) { err = new Error('MQTT subscription rejected') }
                 if (err) {
                     this.logger.error(`Failed to subscribe to ${topic}`, err)
                     reject(err)
@@ -232,7 +244,9 @@ class MqttHandler {
                     this.logger.info(`MQTT Handler subscribed to ${topic}`)
                     resolve()
                 }
-            })
+            }
+            if (options) { this.mqttClient.subscribe(topic, options, subscribed) }
+            else { this.mqttClient.subscribe(topic, subscribed) }
         })
         subscriptions.set(topic, subscription)
         subscription.catch(() => {
@@ -326,6 +340,9 @@ class MqttHandler {
                 if (!current()) {
                     throw mqttSupersededError
                 }
+                entry.retryAttempt = 0
+                this.retryTopics.delete(topic)
+                if (!this.retryTopics.size) { clearTimeout(this.retryTimer); this.retryTimer = null }
                 entry.published = version
                 if (entry.version === version) {
                     entry.onSuccess?.()
@@ -341,6 +358,9 @@ class MqttHandler {
                     return
                 }
                 entry.running = null
+                if (failed && current() && this.isConnected()) {
+                    this.retryPublication(topic, entry)
+                }
                 if (!failed && current() && entry.published !== entry.version) {
                     this.flushPublication(topic).catch(
                         (error) => error !== mqttShutdownError && error !== mqttSupersededError && this.logger.error(`Retry failed: ${error}`),
@@ -351,12 +371,47 @@ class MqttHandler {
         return running
     }
 
+    retryPublication(topic, entry) {
+        const delay = Math.min(30000, 1000 * 2 ** Math.min(entry.retryAttempt ?? 0, 5))
+        entry.retryAttempt = (entry.retryAttempt ?? 0) + 1
+        this.retryTopics.set(topic, {entry, at: Date.now() + delay, epoch: this.connectionEpoch})
+        this.scheduleRetries(Date.now() + delay)
+    }
+
+    scheduleRetries(candidate = null) {
+        if (this.retryTimer && candidate !== null && candidate >= this.retryAt) { return }
+        clearTimeout(this.retryTimer)
+        this.retryTimer = null
+        if (this.closing || !this.isConnected() || !this.retryTopics.size) { return }
+        let at = Infinity
+        for (const retry of this.retryTopics.values()) { at = Math.min(at, retry.at) }
+        this.retryAt = at
+        this.retryTimer = setTimeout(() => {
+            this.retryTimer = null
+            for (const [topic, retry] of this.retryTopics) {
+                if (retry.at > Date.now()) { continue }
+                this.retryTopics.delete(topic)
+                if (retry.epoch === this.connectionEpoch && this.latestPublications.get(topic) === retry.entry) {
+                    this.flushPublication(topic).catch(error => {
+                        if (error !== mqttSupersededError && error !== mqttShutdownError && this.isConnected()) {
+                            this.logger.error(`MQTT retained retry failed: ${error.message}`)
+                        }
+                    })
+                }
+            }
+            this.scheduleRetries()
+        }, Math.max(1, at - Date.now()))
+        this.retryTimer.unref?.()
+    }
+
     forgetPublications(prefix, exact = false) {
         for (const topic of this.latestPublications.keys()) {
             if (exact ? topic === prefix : topic.startsWith(prefix)) {
                 this.latestPublications.delete(topic)
+                this.retryTopics.delete(topic)
             }
         }
+        this.scheduleRetries()
         this.mqttPublisher?.cancelPending(mqttSupersededError, prefix, exact)
     }
 
@@ -425,6 +480,9 @@ class MqttHandler {
             return this.closePromise
         }
         this.closing = true
+        clearTimeout(this.retryTimer)
+        this.retryTimer = null
+        this.retryTopics.clear()
         this.connectedListeners.clear()
         this.beforeReplayListeners.clear()
         this.rejectConnection?.(new Error('MQTT handler closed before startup completed'))

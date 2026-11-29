@@ -10,6 +10,7 @@ function setup() {
     const mqtt = {queuePublish: jest.fn(), publish: jest.fn().mockResolvedValue(),
         isConnected: () => true, forgetPublications: jest.fn()}
     const p = new Publisher(mqtt, 'test/root')
+    p.ready = true // Isolated publication tests start after successful journal recovery.
     const d = new Discovery()
     const s = new Store()
     const add = (address, ext, name = 'Anonymous point', nameStatus = 'known') => {

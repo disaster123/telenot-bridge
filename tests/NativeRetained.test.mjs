@@ -8,6 +8,7 @@ function setup() {
         publish: jest.fn(async (topic, value) => {writes.push([topic, value])}),
         isConnected: () => true, forgetPublications: jest.fn()}
     const p = new Publisher(mqtt, 'root')
+    p.ready = true // Isolated publication tests start after successful journal recovery.
     const d = new Discovery()
     d.phase = 'complete'
     const store = new Store()

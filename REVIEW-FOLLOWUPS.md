@@ -1,0 +1,82 @@
+# PR #2 follow-ups F1–F9
+
+These are implementation notes and self-checks, not an independent review or a
+claim that the original review findings have been independently verified/resolved.
+Starting commit: `dbf09b4`. Existing PR #2 stays open; no merge. Tests use anonymous
+synthetic data/public reference vectors, never private hardware captures or names.
+
+## F1 / F8
+
+Retained command deliveries are rejected before every MQTT message listener and at
+both command entry paths. Publishers must use nonretained commands: MQTT 3.1.1 may
+forward a newly published retained message to an existing subscriber with retain=0,
+so the bridge cannot detect all publisher-side misuse. Existing supported commands,
+including ARM_NIGHT and RESET, keep their behavior. Clear any old retained command
+manually using the exact reviewed command topic; do not publish command tombstones
+as part of automatic migration.
+
+Framing/checksum success is transport activity, not proof of supported panel
+communication. Only supported link control/address combinations and well-formed
+supported records renew native and MQTT liveness. A supported record in an otherwise
+well-formed mixed frame suffices; malformed record sequences are rejected atomically.
+Unknown/unsupported-only records are diagnosed/ACKed where appropriate but do not
+renew availability. Genuine polls/ACKs remain link evidence; only cyclic input/output
+coverage renews per-address state. No scheduler/control priority change.
+
+Validation: full Jest 252 tests/28 suites, lint, diff check for this package.
+
+## F2 / F4: retained recovery and connected retries
+
+No timer or SUBACK means "no retained inventory". Inventory and new readable paths
+stay blocked until journal recovery completes. Technical state/wire processing
+continues. The bridge subscribes to its exact inventory at QoS1, then to the fixed
+internal `<publishTopic>/native/_recovery` topic at QoS1, and publishes a uniquely
+correlated **nonretained** nonce there. Both its current-epoch echo and PUBACK are
+required. The probe never changes/deletes the broker's retained inventory and is
+not a new state/control contract. No new service, database or environment variable.
+ACLs must permit subscribing/publishing this owned native subtree; denial fails closed.
+
+This barrier depends on a broker enqueuing retained messages while processing the
+inventory subscription, ahead of subsequent live probe messages to that connection,
+and maintaining its outgoing delivery order at QoS1. This is verified against
+Mosquitto 2.0.21 and inspected in its tagged `handle_subscribe.c` (`retain__queue`
+before `send__suback`), `retain.c` and outgoing queues in `database.c`:
+[primary source](https://github.com/eclipse-mosquitto/mosquitto/tree/v2.0.21/src).
+The installed MQTT.js subscription callbacks/grants and nonretained QoS1 publish
+completion are used; downgraded/rejected subscriptions fail closed.
+
+[MQTT 3.1.1 sections 3.3.1, 3.8.4, 4.6](https://docs.oasis-open.org/mqtt/mqtt/v3.1.1/os/mqtt-v3.1.1-os.html)
+require retained delivery on subscription and define ordered topics, but provide no
+universal retained-exists/completion signal or blanket ordering guarantee across
+arbitrary brokers/plugins/topics. Do not claim this barrier proves absence under
+arbitrary broker behavior. Alternative brokers/plugins/bridges require verifying
+that ordering before deployment. Missing echo/ACK or ACL failure keeps publication
+paused, with count-only diagnostics and a nonretained probe retry every 10 seconds.
+Malformed retained journals fail closed for this process; repair the reviewed exact
+retained inventory privately and restart. An unexpected unseen retained journal
+arriving after the barrier is an ordering violation: publication pauses visibly and
+valid old knowledge is merged. Duplicate known retained packets are harmless. A
+protocol-violating delayed journal cannot be anticipated before it arrives.
+
+Every reconnect blocks inventory replay until re-recovery; local prior cleanup
+knowledge is preserved and merged with validated broker metadata. Stale epoch/nonce
+callbacks cannot complete recovery. New readable values still require a journal
+ACK. Rename/cleanup is the sole inventory writer while its transaction runs;
+newer revisions supersede older desired data instead of queuing an older final
+inventory over newer knowledge.
+
+The MQTT cache distinguishes desired versions from acknowledged versions. Failed
+retained publications retry the **current** desired value while still connected,
+with 1/2/4/8/16/30-second capped backoff and one shared timer, not one per point.
+Exact cancellation/reset/epoch changes discard obsolete retries. Journal/cleanup
+failures also retry from the latest journal/source with capped backoff; no old
+transaction is blindly replayed. Shutdown cancels timers and pending callbacks.
+
+Validation includes delayed subscription/retained delivery, empty broker, stale
+probe epochs, malformed/late journals, unchanged failed-state retry, reset/close
+cancellation, interrupted cleanup and inventory supersession. A separate local
+software smoke with actual Mosquitto 2.0.21 and installed MQTT.js verified a >1s
+delayed subscription preserving old journal knowledge, retained-before-probe order,
+reconnect re-recovery and empty-broker startup. This is broker software verification,
+not hardware or proof for other brokers. Full package totals are recorded in the
+final validation section after all follow-ups.

@@ -6,6 +6,7 @@ describe('native MQTT contract', () => {
     it('publishes stable address JSON, null unknown state, and no duplicate unchanged payloads', () => {
         const mqtt = {queuePublish: jest.fn()}
         const p = new Publisher(mqtt, 'configured/root')
+    p.ready = true // Isolated publication tests start after successful journal recovery.
         const d = new Discovery()
         d.occupancy.ingest({occupancy: true, device: 0, address: 7, ext: 0x71, bits: Buffer.from([0xfe])})
         const s = new Store()

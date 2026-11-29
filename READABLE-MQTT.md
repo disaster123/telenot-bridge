@@ -92,8 +92,9 @@ reconstructed below the owned `native/Lesbar` subtree; retained input cannot nam
 a technical or unrelated topic for deletion.
 
 New paths are published only after their inventory journal has been acknowledged
-at QoS1. During the bounded startup retained-inventory read, no new readable paths
-are allocated. The publisher keeps a reference to the existing current-state
+at QoS1. During journal recovery, no new readable paths are allocated. Recovery uses a
+QoS1 subscription/probe barrier, not an assumed one-second absence timeout. See
+[F2/F4 broker guarantees](REVIEW-FOLLOWUPS.md). The publisher keeps a reference to the existing current-state
 source, not a second value history; after a delayed ACK it renders the latest
 observations and their actual validity. Existing paths continue to coalesce updates
 through the same MQTT queue and deduplicate unchanged payloads.
