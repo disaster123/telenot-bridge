@@ -10,6 +10,9 @@ export default class NativePublisher {
         this.diagnose = diagnose
         this.last = new Map()
         this.known = new Map()
+        this.validAddresses = new Set()
+        this.sortedPoints = []
+        this.inventoryText = null
         this.closed = false
         this.remembered = new Set()
         this.revision = 0
@@ -36,7 +39,7 @@ export default class NativePublisher {
             return
         }
         const topic = `${this.base}/${suffix}`
-        const message = format === 'scalar' ? payload : JSON.stringify(payload)
+        const message = format === 'json' ? JSON.stringify(payload) : payload
         if (this.last.get(topic) === message && !this.preparingReplay) {
             return
         }
@@ -53,44 +56,58 @@ export default class NativePublisher {
             (error) => this.diagnose(`mqtt-publication-failed: ${error.message}`))
     }
 
-    snapshot(discovery, store, live) {
+    snapshot(discovery, store, live, {structural = true, dirty = null} = {}) {
+        structural ||= !this.inventory || this.inventory.generation !== store.generation || this.inventory.valid !== live
         this.discovery = discovery
-        const points = [...discovery.points.values()].sort((a, b) => a.address - b.address)
-        const previous = this.known
-        this.known = new Map(points.map(p => [p.address, p]))
-        for (const [address, point] of previous) {
-            if (!this.known.has(address)) {
-                this.emit(`points/${addressHex(address)}/state`, {...point, name: null, nameStatus: 'unknown',
-                    rawName: null, areas: null, mb: null, state: null, rawBit: null, active: null,
-                    valid: false, generation: store.generation})
-            }
-        }
         const complete = discovery.phase === 'complete'
         const coverage = discovery.occupancy.summary()
-        for (const point of points) {
-            this.remembered.add(point.address)
-            this.pointProfiles.set(`${point.ext}:${point.address}`, {address: point.address, ext: point.ext})
-            if (point.kind === 'unsupported_overlap') {
-                for (const ext of [0x71, 0x72]) { this.pointProfiles.set(`${ext}:${point.address}`, {address: point.address, ext}) }
+        this.readableSource = {store, generation: store.generation}
+        if (structural) {
+            const points = [...discovery.points.values()].sort((a, b) => a.address - b.address)
+            const previous = this.known
+            this.known = new Map(points.map(p => [p.address, p]))
+            this.sortedPoints = points
+            this.validAddresses.clear()
+            for (const [address, point] of previous) {
+                if (!this.known.has(address)) {
+                    this.emit(`points/${addressHex(address)}/state`, {...point, name: null, nameStatus: 'unknown',
+                        rawName: null, areas: null, mb: null, state: null, rawBit: null, active: null,
+                        valid: false, generation: store.generation})
+                }
             }
-            const profile = scalarProfile(point)
-            if (profile) {
-                this.scalarPoints.set(profileKey(profile), profile)
+            for (const point of points) {
+                this.remembered.add(point.address)
+                this.pointProfiles.set(`${point.ext}:${point.address}`, {address: point.address, ext: point.ext})
+                if (point.kind === 'unsupported_overlap') {
+                    for (const ext of [0x71, 0x72]) { this.pointProfiles.set(`${ext}:${point.address}`, {address: point.address, ext}) }
+                }
+                const profile = scalarProfile(point)
+                if (profile) { this.scalarPoints.set(profileKey(profile), profile) }
+            }
+            this.planReadable()
+            this.invalidateStaleReadable()
+            this.invalidateStaleScalars(points)
+            this.setInventory({schema: 1, panel: 'complex400', scope: this.base,
+                generation: store.generation, valid: live, points}, complete && coverage.authoritative && live)
+        }
+        const addresses = structural || dirty === null ? null : new Set(dirty)
+        if (addresses) {
+            for (const address of dirty) {
+                // A bypass's state/expiry also changes its reporting-area projection.
+                if (this.known.get(address)?.kind === 'detection_area_bypass' &&
+                    this.known.get(address - 0x80)?.kind === 'detection_area_status') {
+                    addresses.add(address - 0x80)
+                }
             }
         }
-        this.readableSource = {store, generation: store.generation}
-        this.planReadable()
-        this.invalidateStaleReadable()
-        this.invalidateStaleScalars(points)
-        this.setInventory({ schema: 1, panel: 'complex400', scope: this.base,
-            generation: store.generation, valid: live, points }, complete && coverage.authoritative && live)
-        let stateSync = live && coverage.inputs > 0 && coverage.outputs > 0
+        const points = addresses ? [...addresses].map(address => this.known.get(address)).filter(Boolean) : this.sortedPoints
         for (const point of points) {
             const value = (point.kind === 'unsupported_overlap' || point.occupancyConflict)
-                ? { state: null, rawBit: null, active: null, valid: false, generation: store.generation }
+                ? {state: null, rawBit: null, active: null, valid: false, generation: store.generation}
                 : store.get(point.address, point.ext === 0x71 ? 1 : 2)
-            stateSync &&= value.valid
-            this.emit(`points/${addressHex(point.address)}/state`, { ...point, ...value })
+            if (value.valid) { this.validAddresses.add(point.address) }
+            else { this.validAddresses.delete(point.address) }
+            this.emit(`points/${addressHex(point.address)}/state`, {...point, ...value})
             const scalar = scalarValues(point, value, discovery.points, store)
             if (scalar) {
                 for (const [field, text] of Object.entries(scalar.values)) {
@@ -98,12 +115,14 @@ export default class NativePublisher {
                 }
             }
         }
-        this.publishReadableSnapshot()
-        this.emit('discovery', { generation: store.generation, phase: discovery.phase,
-            scanComplete: complete, occupancyAuthoritative: coverage.authoritative,
-            attempts: discovery.attempts, points: points.length, coverage })
-        this.emit('status', { generation: store.generation, live, scanComplete: complete,
-            stateSync: complete && stateSync })
+        this.publishReadableSnapshot(addresses)
+        if (structural) {
+            this.emit('discovery', {generation: store.generation, phase: discovery.phase,
+                scanComplete: complete, occupancyAuthoritative: coverage.authoritative,
+                attempts: discovery.attempts, points: this.known.size, coverage})
+        }
+        this.emit('status', {generation: store.generation, live, scanComplete: complete,
+            stateSync: complete && live && coverage.inputs > 0 && coverage.outputs > 0 && this.validAddresses.size === this.known.size})
     }
 
     planReadable() {
@@ -144,12 +163,12 @@ export default class NativePublisher {
         }
     }
 
-    publishReadableSnapshot() {
+    publishReadableSnapshot(addresses = null) {
         const source = this.readableSource
         if (!this.ready || !source || source.generation !== this.inventory?.generation || source.store.generation !== source.generation) {
             return
         }
-        for (const point of this.known.values()) {
+        for (const point of (addresses ? [...addresses].map(address => this.known.get(address)).filter(Boolean) : this.known.values())) {
             const profile = readableProfile(point)
             if (!profile || !this.readablePoints.has(readableKey(profile)) || !this.readableDurable.has(readableKey(profile))) {
                 continue
@@ -180,12 +199,39 @@ export default class NativePublisher {
         }
     }
 
+    prepareTechnicalReplay() {
+        const source = this.readableSource
+        const current = source && !source.store.closed && this.inventory?.valid &&
+            source.generation === this.inventory.generation && source.store.generation === source.generation
+        const store = current ? source.store : {get: () => ({valid: false, state: null})}
+        this.validAddresses.clear()
+        for (const point of this.known.values()) {
+            const value = current && !point.occupancyConflict && point.kind !== 'unsupported_overlap'
+                ? store.get(point.address, point.ext === 0x71 ? 1 : 2)
+                : {state: null, rawBit: null, active: null, valid: false, generation: this.inventory?.generation ?? 0}
+            if (value.valid) { this.validAddresses.add(point.address) }
+            this.emit(`points/${addressHex(point.address)}/state`, {...point, ...value})
+            const scalar = scalarValues(point, value, this.known, store)
+            if (scalar) {
+                for (const [field, text] of Object.entries(scalar.values)) {
+                    this.emit(`${scalarPrefix(scalar.profile)}/${field}`, text, 'scalar')
+                }
+            }
+        }
+        const complete = this.discovery?.phase === 'complete'
+        const coverage = this.discovery?.occupancy.summary()
+        this.emit('status', {generation: this.inventory?.generation ?? 0, live: !!this.inventory?.valid,
+            scanComplete: complete, stateSync: !!(complete && current && coverage.inputs > 0 && coverage.outputs > 0 &&
+                this.validAddresses.size === this.known.size)})
+    }
+
     prepareReadableReplay() {
         if (this.closed) {
             return
         }
         this.preparingReplay = true
         try {
+            this.prepareTechnicalReplay()
             const source = this.readableSource
             if (!this.ready || !source || source.store.closed || source.store.generation !== source.generation ||
                 source.generation !== this.inventory?.generation || !this.inventory.valid) {
@@ -310,7 +356,8 @@ export default class NativePublisher {
                 throw new Error('Invalid retained namespace journal')
             }
             if (prior.points.some(point => point.device !== undefined && point.device !== 0 ||
-                point.ext !== undefined && !validProfile(point))) { throw new Error('Unsupported retained point namespace') }
+                point.ext !== undefined && !validProfile(point) ||
+                point.kind === 'unsupported_overlap' && (point.address < 0x500 || point.address >= 0x780))) { throw new Error('Unsupported retained point namespace') }
             const profiles = [...pointProfiles, ...prior.points.filter(validProfile)]
             const scoped = new Set(profiles.map(profile => profile.address))
             for (const profile of profiles) {
@@ -385,13 +432,15 @@ export default class NativePublisher {
         const pointProfiles = [...this.pointProfiles.values()].sort((a, b) => a.address - b.address || a.ext - b.ext)
         const unscopedAddresses = [...this.unscopedAddresses].sort((a, b) => a - b)
         const next = { ...inventory, cleanupAddresses, scalarPoints, readablePoints, pointProfiles, unscopedAddresses }
-        if (JSON.stringify(next) !== JSON.stringify(this.inventory) || authoritative !== this.authoritative) {
+        const text = JSON.stringify(next)
+        if (text !== this.inventoryText || authoritative !== this.authoritative) {
             this.revision++
         }
         this.inventory = next
+        this.inventoryText = text
         this.authoritative = authoritative
         if (this.ready) {
-            if (!this.cleaning) { this.emit('inventory', next) }
+            if (!this.cleaning) { this.emit('inventory', text, 'json-text') }
             this.cleanup()
         }
     }
@@ -446,6 +495,7 @@ export default class NativePublisher {
             return
         }
         const revision = this.revision
+        const inventoryText = this.inventoryText
         const proof = this.discovery?.occupancy
         const proofVersion = proof?.version
         const needsAbsence = removed.length || stale.length || retired.some(profile => !replacements.has(readableKey(profile)))
@@ -477,7 +527,7 @@ export default class NativePublisher {
         this.cleaning = (async () => {
             // Journal first. A rename also ACKs its replacement before clearing
             // old leaves. No cleanup operation can target outside validated paths.
-            await this.mqtt.publish(`${this.base}/inventory`, JSON.stringify(inventory), {qos: 1, retain: true})
+            await this.mqtt.publish(`${this.base}/inventory`, inventoryText, {qos: 1, retain: true})
             if (!current()) {
                 return
             }
@@ -522,7 +572,8 @@ export default class NativePublisher {
                 readablePoints: inventory.readablePoints.filter(profile => !retiredKeys.has(readableKey(profile))),
                 pointProfiles: inventory.pointProfiles.filter(profile => !removedAddresses.has(profile.address)),
                 unscopedAddresses: inventory.unscopedAddresses.filter(address => !removedAddresses.has(address)) }
-            await this.mqtt.publish(`${this.base}/inventory`, JSON.stringify(final), {qos: 1, retain: true})
+            const finalText = JSON.stringify(final)
+            await this.mqtt.publish(`${this.base}/inventory`, finalText, {qos: 1, retain: true})
             if (current() && [...replacements.values()].every(replacementCurrent)) {
                 for (const address of removed) {
                     this.remembered.delete(address)
@@ -542,7 +593,8 @@ export default class NativePublisher {
                     this.last.delete(topic)
                 }
                 this.inventory = final
-                this.last.set(`${this.base}/inventory`, JSON.stringify(final))
+                this.inventoryText = finalText
+                this.last.set(`${this.base}/inventory`, finalText)
             }
         })().catch(error => {
             failed = true
@@ -557,7 +609,7 @@ export default class NativePublisher {
             const retry = (!failed || !current()) && (this.cleanupRequested || revision !== this.revision || epoch !== this.mqtt.connectionEpoch)
             this.cleanupRequested = false
             if (retry && this.ready && !this.closed && this.mqtt.isConnected()) {
-                this.emit('inventory', this.inventory)
+                this.emit('inventory', this.inventoryText, 'json-text')
                 this.cleanup()
             }
         })
@@ -568,6 +620,7 @@ export default class NativePublisher {
         clearTimeout(this.cleanupRetry)
         this.cleanupRetry = null
         this.authoritative = false
+        this.validAddresses.clear()
         this.readableSource = null
         this.mqtt.forgetPublications?.(`${this.base}/`)
         this.last.clear()

@@ -111,11 +111,15 @@ export default class Occupancy {
     }
 
     summary() {
-        return { inputs: this.coverage.get(0x71).size, outputs: this.coverage.get(0x72).size,
+        const key = `${this.version}:${this.conflicted}:${this.authoritative}:${this.coverage.get(0x71).size}:${this.coverage.get(0x72).size}:${this.returned.get(0x71).size}:${this.returned.get(0x72).size}`
+        if (this.summaryKey === key) { return this.summaryValue }
+        this.summaryKey = key
+        this.summaryValue = { inputs: this.coverage.get(0x71).size, outputs: this.coverage.get(0x72).size,
             authoritative: this.authoritative, conflicted: this.conflicted,
             returned: { inputs: coverageRanges(this.returned.get(0x71)),
                 outputs: coverageRanges(this.returned.get(0x72)) },
             accepted: { inputs: coverageRanges(this.coverage.get(0x71).keys()),
                 outputs: coverageRanges(this.coverage.get(0x72).keys()) } }
+        return this.summaryValue
     }
 }

@@ -405,8 +405,8 @@ class MqttHandler {
     }
 
     forgetPublications(prefix, exact = false) {
-        for (const topic of this.latestPublications.keys()) {
-            if (exact ? topic === prefix : topic.startsWith(prefix)) {
+        for (const topic of (exact ? [prefix] : this.latestPublications.keys())) {
+            if (exact || topic.startsWith(prefix)) {
                 this.latestPublications.delete(topic)
                 this.retryTopics.delete(topic)
             }

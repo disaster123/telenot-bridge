@@ -33,6 +33,7 @@ export default class AddressStateStore {
         if (packet.kind !== 'data' || this.closed) {
             return
         }
+        let nextExpiry = Infinity
         for (const block of packet.records) {
             if (block.kind !== 'block' || ![1, 2].includes(block.ext)) {
                 continue
@@ -54,8 +55,11 @@ export default class AddressStateStore {
                 covered++
                 const key = `${block.ext}:${address}`
                 const previous = this.values.get(key)
-                this.values.set(key, { rawBit, observedAt, sequence, valid: true, generation: this.generation })
-                if (!previous?.valid || previous.rawBit !== rawBit) {
+                const valid = this.now() - observedAt < this.freshnessMs
+                this.values.set(key, {rawBit, observedAt, sequence, valid, generation: this.generation})
+                if (valid) { nextExpiry = Math.min(nextExpiry, observedAt + this.freshnessMs) }
+                if (!previous || previous.valid !== valid || previous.rawBit !== rawBit ||
+                    valid && this.now() - previous.observedAt >= this.freshnessMs) {
                     this.changed(address)
                 }
             })
@@ -64,7 +68,7 @@ export default class AddressStateStore {
                 this.observedBlock({ext: block.ext, at: observedAt})
             }
         }
-        this.scheduleExpiry()
+        this.scheduleExpiry(nextExpiry)
     }
 
     observation(address, ext) {
@@ -94,15 +98,18 @@ export default class AddressStateStore {
         return bits[2].active ? 'armed_away' : bits[1].active ? 'armed_home' : 'disarmed'
     }
 
-    scheduleExpiry() {
+    scheduleExpiry(candidate = null) {
+        if (this.timer && candidate !== null && candidate >= this.expiryAt) { return }
         clearTimeout(this.timer)
-        let deadline = Infinity
-        for (const value of this.values.values()) {
-            if (value.valid) {
-                deadline = Math.min(deadline, value.observedAt + this.freshnessMs)
+        this.timer = null
+        let deadline = candidate ?? Infinity
+        if (candidate === null) {
+            for (const value of this.values.values()) {
+                if (value.valid) { deadline = Math.min(deadline, value.observedAt + this.freshnessMs) }
             }
         }
         if (deadline !== Infinity && !this.closed) {
+            this.expiryAt = deadline
             this.timer = setTimeout(() => {
                 this.timer = null
                 for (const [key, value] of this.values) {

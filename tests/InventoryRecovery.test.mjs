@@ -7,7 +7,7 @@ afterEach(() => {for (const {p, store} of resources.splice(0)) {p.close(); store
 const tick = async () => {for (let i = 0; i < 20; i++) await Promise.resolve()}
 function setup() {
     const mqtt = {connectionEpoch: 1, connected: true, isConnected: () => mqtt.connected,
-        queuePublish: jest.fn(), publish: jest.fn().mockResolvedValue(), subscribe: jest.fn().mockResolvedValue(),
+        queuePublish: jest.fn(), observePublication: jest.fn(), publish: jest.fn().mockResolvedValue(), subscribe: jest.fn().mockResolvedValue(),
         forgetPublications: jest.fn(), onMessage: jest.fn(), removeMessageListener: jest.fn(),
         onConnected: jest.fn(cb => {mqtt.connect = cb; return () => {}}),
         onBeforeReplay: jest.fn(cb => {mqtt.before = cb; return () => {}})}

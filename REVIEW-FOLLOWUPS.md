@@ -149,3 +149,36 @@ names at the same still-occupied protocol address/kind may carry within this pan
 generation; conflicted metadata is never carried. Text attempts remain bounded and
 stable final timeouts are not re-queried. A panel/transport reset cancels candidates,
 backoff and pending work; MQTT-only reconnect does not restart acquisition/gates.
+
+## F7: structural caching and dirty-state work
+
+The runtime distinguishes discovery/metadata changes from dirty current addresses.
+Unchanged polls, ACKs and cyclic renewals still update wire timing/coverage receipts
+and expiry deadlines, but do not rebuild inventory or readable plans, rescan all
+point freshness or serialize/requeue state. Structural snapshots cache sorted point
+metadata and inventory text; occupancy range summaries cache by evidence version.
+State changes/expiry render only affected occupied addresses and paired reporting
+areas. A bounded valid-address set maintains state-sync accounting; generation and
+structural changes rebuild it from the existing store, never fabricated defaults.
+
+The existing single expiry timer no longer scans/reschedules the entire address
+store on every unchanged block. A candidate deadline only brings that timer earlier;
+its callback still finds the actual next deadline and expires addresses from their
+real observation times. Same-bit fresh recovery after a suspended event loop is
+marked dirty even if an old expiry callback has not executed. Traffic diagnostics
+sample validity at their rate-limited emission time (which can precede coalesced
+state work); outage warnings remain visible under rate limiting without scanning
+inventory on every normal poll. Exact MQTT cache cancellation now does a direct
+lookup instead of walking every cached topic.
+
+Reconnect replay re-samples technical JSON/scalar validity as well as readable
+validity from actual store timestamps before replay, handling delayed expiry
+callbacks without emitting a falsely current cached ON. This is cache-only work;
+it neither republishes an unrecovered inventory nor sends panel requests.
+
+Regression counters run 100 unchanged poll + cyclic cycles and assert **zero**
+extra inventory builds, readable planning calls, snapshots, freshness rescans or
+publications. Additional tests cover dirty bypass propagation, independent expiry,
+same-bit recovery and delayed-expiry reconnect. All TCP/serial adaptive cadence,
+queue/generation, retention and diagnostics regressions remain. These are software
+work-count tests, not claimed hardware throughput or scan-time improvements.
