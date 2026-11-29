@@ -197,3 +197,18 @@ docker compose logs --no-color telenot | rg 'Native discovery: (occupancy-recove
 
 Continue using the existing count/age/coverage grep above. Never share inventory,
 nonce traffic, private readable names, state dumps or complete debug logs.
+
+## Readable path migration checks
+
+The user-reported AP12/AP13 export had 147 valid points, 177 readable leaves,
+zero mismatches and no legacy topics. Name outcomes were 119 known, 24 blank and
+4 timeouts. These figures predate the readable path changes and were not
+independently verified in the resumed run.
+
+- [ ] Verify results by protocol address. A confirmed bypass can lose its
+  standalone leaf when the reporting area's `Gesperrt` leaf represents it.
+  Check independent validity and confirm the technical bypass topics still exist.
+- [ ] Verify corroborated name evidence before expecting the named security
+  folder. Check the `Bereich_1` fallback for missing or ambiguous evidence.
+- [ ] Compare exact retained paths and update local ioBroker references to moved
+  leaves. ioBroker may retain empty objects after the broker clears old leaves.

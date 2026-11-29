@@ -1,6 +1,6 @@
 import {randomUUID, createHash} from 'node:crypto'
 import { addressHex } from './Protocol.mjs'
-import { MAX_READABLE_POINTS, readableProfile, validReadableProfile, readableKey, readableSuffixes, readableValues } from './ReadablePoints.mjs'
+import { MAX_READABLE_POINTS, readableProfile, validReadableProfile, readableKey, readableSuffixes, readableValues, securityAreaFolder } from './ReadablePoints.mjs'
 import { scalarProfile, validScalarProfile, profileKey, scalarPrefix, scalarFields, scalarValues, reportingAreaBypass } from './ScalarPoints.mjs'
 
 export default class NativePublisher {
@@ -130,9 +130,10 @@ export default class NativePublisher {
 
     planReadable() {
         this.readableDesired.clear()
+        const areaFolder = this.resolveSecurityFolder(this.known)
         // The reporting area's lower address puts it into the journal before its bypass.
         for (const point of this.known.values()) {
-            const profile = this.readableTarget(point, this.known)
+            const profile = this.readableTarget(point, this.known, areaFolder)
             if (!profile || profile.address !== point.address) { continue }
             const key = readableKey(profile)
             if (this.ready && !this.readablePoints.has(key)) {
@@ -146,7 +147,14 @@ export default class NativePublisher {
         }
     }
 
-    readableTarget(point, points) {
+    resolveSecurityFolder(points) {
+        if (this.discovery?.occupancy.closed && this.discovery.phase !== 'occupancy') {
+            return securityAreaFolder(points)
+        }
+        return undefined
+    }
+
+    readableTarget(point, points, areaFolder) {
         if (point?.kind === 'detection_area_bypass' && this.discovery?.occupancy.closed &&
             this.discovery.phase !== 'occupancy') {
             const area = points.get(point.address - 0x80)
@@ -155,7 +163,21 @@ export default class NativePublisher {
                 if (parent && this.readablePoints.has(readableKey(parent))) { return parent }
             }
         }
-        return readableProfile(point ?? {})
+        return readableProfile(point ?? {}, areaFolder)
+    }
+
+    readableReplacement(profile, points, areaFolder) {
+        const point = points.get(profile.address)
+        if (point?.occupancyConflict || (profile.areaFolder && areaFolder === undefined)) {
+            return null // Keep the old journal entry while the occupied point/name is unresolved.
+        }
+        const target = this.readableTarget(point, points, areaFolder)
+        if (target && (target.group === profile.group ||
+            profile.group === 'reporting_area_bypasses' && target.group === 'reporting_areas') &&
+            this.readablePoints.has(readableKey(target))) {
+            return target
+        }
+        return null
     }
 
     invalidateReadable(profile) {
@@ -391,7 +413,8 @@ export default class NativePublisher {
                 this.remembered.add(address)
             }
             for (const profile of readablePoints) {
-                const safe = {address: profile.address, group: profile.group, outcome: profile.outcome, token: profile.token}
+                const safe = {address: profile.address, group: profile.group, outcome: profile.outcome, token: profile.token,
+                    ...(profile.areaFolder ? {areaFolder: profile.areaFolder} : {})}
                 this.readablePoints.set(readableKey(safe), safe)
                 this.readableDurable.add(readableKey(safe))
                 this.remembered.add(safe.address)
@@ -494,16 +517,15 @@ export default class NativePublisher {
             this.absenceProof(profile.address, profile.group === 'inputs' ? 0x71 : 0x72))
         const removed = (inventory?.cleanupAddresses ?? []).filter(address => this.jsonAbsenceProof(address))
         const replacements = new Map()
+        const areaFolder = this.resolveSecurityFolder(points)
         const retired = (inventory?.readablePoints ?? []).filter(profile => {
-            const replacement = this.readableTarget(points.get(profile.address), points)
+            const replacement = this.readableReplacement(profile, points, areaFolder)
             if (replacement && readableKey(replacement) === readableKey(profile)) {
                 return false
             }
             // A same-point rename or confirmed readable bypass replacement
             // retires a path while the original point is still occupied.
-            if (replacement && (replacement.group === profile.group ||
-                profile.group === 'reporting_area_bypasses' && replacement.group === 'reporting_areas') &&
-                this.readablePoints.has(readableKey(replacement))) {
+            if (replacement) {
                 replacements.set(readableKey(profile), replacement)
                 return true
             }
@@ -527,7 +549,8 @@ export default class NativePublisher {
             this.readableSource?.store.generation === inventory.generation && !this.readableSource.store.closed
         const replacementCurrent = (obsolete, expected) => {
             const livePoints = this.discovery.points
-            const actual = this.readableTarget(livePoints.get(obsolete.address), livePoints)
+            const folder = obsolete.group === 'security_areas' ? this.resolveSecurityFolder(livePoints) : undefined
+            const actual = this.readableReplacement(obsolete, livePoints, folder)
             return actual && readableKey(actual) === readableKey(expected)
         }
         const replacementsCurrent = () => retired.every(profile => {

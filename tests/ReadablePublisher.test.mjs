@@ -125,6 +125,45 @@ describe('AP13 readable source projection', () => {
     })
 })
 describe('AP13 readable rename and retained lifecycle', () => {
+    it('migrates area-1 folders on corroborated names and retains the fallback for ambiguous text', async () => {
+        const first = setup()
+        const path = (folder, leaf) => `Lesbar/Sicherungsbereiche/${folder}/${leaf}`
+        const leaves = ['Unscharf__0530', 'Intern_scharf__0531']
+        const fallback = leaf => path('Bereich_1', leaf)
+        const named = leaf => path('Test_Zone__0001', leaf)
+        const addAreaStatus = ({add, d}, address, name) => {
+            add(address, 0x72, name, name ? 'known' : 'pending')
+            if (name) { d.points.get(address).areaDevice = 1 }
+        }
+        addAreaStatus(first, 0x530, 'Test / Zone')
+        addAreaStatus(first, 0x531, null)
+        addAreaStatus(first, 0x534, 'Unverified bit')
+        first.d.finishOccupancy()
+        first.status(0x530, 2, 254)
+        await first.snapshot()
+        expect(first.latest(fallback(leaves[0]))).toBe('ON')
+        expect(first.latest(named(leaves[0]))).toBeUndefined()
+        addAreaStatus(first, 0x531, 'Test / Zone')
+        await first.snapshot()
+        expect(leaves.map(leaf => first.latest(named(leaf)))).toEqual(['ON', 'OFF'])
+        expect(first.clears().map(w => w.topic).sort()).toEqual(leaves.map(leaf => `${first.p.base}/${fallback(leaf)}`).sort())
+        expect(first.latest('security_areas/0530/name')).toBe('Test / Zone')
+
+        const next = setup()
+        expect(next.p.readPrior(JSON.stringify(first.p.inventory))).toBe(true)
+        addAreaStatus(next, 0x530, 'Test / Zone')
+        addAreaStatus(next, 0x531, null)
+        next.d.finishOccupancy()
+        next.status(0x530, 2, 254)
+        await next.snapshot()
+        expect(next.latest(named(leaves[0]))).toBe('UNKNOWN')
+        expect(next.clears()).toHaveLength(0)
+        addAreaStatus(next, 0x531, 'Test . Zone') // Same sanitized result, different source text.
+        await next.snapshot()
+        expect(leaves.map(leaf => next.latest(fallback(leaf)))).toEqual(['ON', 'OFF'])
+        expect(next.clears().map(w => w.topic).sort()).toEqual(leaves.map(leaf => `${next.p.base}/${named(leaf)}`).sort())
+    })
+
     it('retires only the exact old bypass leaf after the paired Gesperrt ACK and restores independent projection if pairing is lost', async () => {
         const {p, d, add, status, snapshot, latest, clears, writes} = setup()
         const old = 'Lesbar/Meldebereiche/Sperrstatus/Eigener_Text__05F0'
@@ -246,7 +285,10 @@ describe('AP13 readable rename and retained lifecycle', () => {
     it('rejects out-of-scope and injected retained readable journals without publishing or cleanup', async () => {
         const {p, writes} = setup()
         const valid = {address: 7, group: 'inputs', outcome: 'known', token: 'Kontakt__0007'}
-        for (const entry of [{...valid, token: '../../points/0007/state'}, {...valid, token: 'Other__0008'}, {...valid, group: 'outputs'}]) {
+        const security = {address: 0x530, group: 'security_areas', outcome: 'protocol', token: 'Unscharf__0530'}
+        for (const entry of [{...valid, token: '../../points/0007/state'}, {...valid, token: 'Other__0008'},
+            {...valid, group: 'outputs'}, {...security, areaFolder: '../Other__0001'},
+            {...security, areaFolder: 'Other__0002'}, {...valid, areaFolder: 'Other__0001'}]) {
             p.readPrior(prior([entry]))
         }
         p.readPrior(JSON.stringify({schema: 1, panel: 'complex400', scope: 'other/native', points: [], readablePoints: [valid]}))

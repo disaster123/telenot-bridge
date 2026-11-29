@@ -25,6 +25,7 @@ Examples below are anonymous and synthetic:
   Meldebereiche/Bereich__0570/Gesperrt          UNKNOWN
   Meldebereiche/Sperrstatus/Sperre__05F1        UNKNOWN
   Sicherungsbereiche/Bereich_1/Intern_scharf__0531  OFF
+  Sicherungsbereiche/Test_Zone__0001/Unscharf__0530  ON
   Unbenannt/Meldegruppen/Leerer_Text__0003       OFF
   Unbenannt/Meldegruppen/Text_Timeout__0004      UNKNOWN
   Unbenannt/Meldegruppen/Textfehler__0005        OFF
@@ -41,25 +42,33 @@ addresses and namespace evidence, so the original texts can differ. `Gesperrt`
 keeps validity independent of `Zustand`. Original bypass metadata and state stay
 available in the technical topics. Unknown or expired coverage produces `UNKNOWN`.
 
-`Sicherungsbereiche/Bereich_1` is the verified area identity, not an inferred panel
-name. Only confirmed bit meanings appear: 0530 `Unscharf`, 0531 `Intern_scharf`,
-0532 `Extern_scharf`, 0533 `Alarm`, 0535 `Intern_bereit`, 0536 `Extern_bereit`.
-They are separate status-bit leaves with address suffixes, not multiple areas.
-Unverified bits 0534/0537 and other system status remain available in technical
-native topics; the readable projection does not invent human status labels.
+The fallback area-1 folder is `Sicherungsbereiche/Bereich_1`. After occupancy
+collection closes and the discovered verified area-1 status points have final
+name outcomes, a panel name can replace it. At least two supported, correlated
+known responses must agree, and every other known response from those points must
+carry the same decoded name before sanitization. Blank, timeout and error
+outcomes provide no name evidence. Missing, unresolved or ambiguous evidence
+uses `Bereich_1`. A confirmed name forms a sanitized folder with the fixed
+area-1 identity suffix `__0001`. The two example security paths above illustrate
+the fallback and named layouts for the same area.
+
+The verified security labels are 0530 `Unscharf`, 0531 `Intern_scharf`,
+0532 `Extern_scharf`, 0533 `Alarm`, 0535 `Intern_bereit` and 0536 `Extern_bereit`.
+Each label keeps its protocol address suffix. Unverified bits 0534/0537 and other
+system status remain available in technical native topics.
 
 A pending/unknown name creates no provisional path. A known final name can appear
 as soon as its correlated reply arrives. Final blank, timeout and explicit error
 outcomes have different stable labels under `Unbenannt`, retaining their protocol
 group. A timed-out name can still have a valid OFF/ON state. Confirmed security
-labels need no text query outcome and therefore can appear immediately without
-creating transient name paths. Original names remain unchanged in technical JSON
-and scalar name fields.
+labels can appear immediately under the area-1 fallback folder. Original names
+remain unchanged in technical JSON and scalar name fields.
 
 ## Deterministic segments
 
-Every name segment always ends with `__XXXX` (uppercase four-digit address). This
-is names-first, deterministic across scan order/restarts and avoids topic churn
+Every point name segment ends with `__XXXX` (uppercase four-digit address).
+The named security folder uses its fixed area identity suffix `__0001`. These
+suffixes make paths deterministic across scan order and restarts and avoid churn
 when a second duplicate name appears. Different addresses never merge, including
 names that sanitize identically. Names that differ only in discarded punctuation
 can keep the same path at the same address; technical name fields preserve the
@@ -87,8 +96,9 @@ pending. No dependencies are added.
 ## Retained lifecycle, renames and availability
 
 The existing scoped schema-1 native inventory gains optional `readablePoints`
-journal metadata: validated numeric address, protocol group, final outcome and
-bounded canonical token. It contains no dynamic state or arbitrary deletion topic.
+journal metadata for the numeric address, protocol group, final outcome and
+bounded canonical token. A named security path also records its validated
+`areaFolder` segment. The journal contains no dynamic state or arbitrary deletion topic.
 Older inventories without this field remain readable. Validation requires the
 exact complex400 scope, allowed protocol namespaces, exact address suffixes,
 canonical safe tokens and confirmed security labels. All deletion topics are
@@ -116,6 +126,12 @@ The same transaction retires a journaled standalone bypass leaf once the paired
 readable replacement is acknowledged. The exact retained bypass leaf is cleared
 while the paired and technical topics remain available. ioBroker may keep empty
 objects for cleared paths and may need local reference updates.
+
+An area-1 folder migration also uses the journal and replacement ACKs. Each
+retained clear targets a specific verified status leaf in the obsolete folder.
+While name discovery is unresolved, previously named leaves stay journaled so
+the bridge can recover them after interruption. Cleanup uses exact topics only.
+Older bridge versions cannot reconstruct named-folder paths from `areaFolder`.
 
 A missing address, or a change to a different protocol namespace, is **not** a
 same-point name change. Its old readable leaves stay `UNKNOWN` and journaled until

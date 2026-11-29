@@ -181,3 +181,9 @@ The subsequent [readable bypass migration](READABLE-MQTT.md#retained-lifecycle-r
 may retire exact journaled standalone bypass leaves whose protocol pairs already
 have a readable `Gesperrt` projection. Update consumer references to the paired
 leaf where applicable. ioBroker may retain empty objects after broker cleanup.
+
+The area-1 readable folder can move from `Bereich_1` to a corroborated panel
+name with suffix `__0001`. Update consumers of moved status leaves to the new
+folder. The journal migrates exact obsolete readable leaves after acknowledging
+their replacements. Technical addresses and metadata retain their existing
+contract. See [readable tree and migration behavior](READABLE-MQTT.md).
