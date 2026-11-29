@@ -144,15 +144,18 @@ real-status refresh/age gate; it cannot bypass a paused three-name batch or cont
 barrier. If cyclic coverage never returns, the safe pause is deliberate and visibly
 diagnosed, not an unbounded degraded retry. Controls remain available.
 
-A recovery collects independently fresh occupancy in a bounded candidate, keeping
-the old point set and current cyclic observations during collection. Old absence
-proof is disabled immediately. Only after collection closes does the new evidence
-replace it. Unobserved old paths are invalidated/journaled, not guessed absent.
-Conflicts cannot be erased by duplicate records in the old collection. Safe final
-names at the same still-occupied protocol address/kind may carry within this panel
-generation; conflicted metadata is never carried. Text attempts remain bounded and
-stable final timeouts are not re-queried. A panel/transport reset cancels candidates,
-backoff and pending work; MQTT-only reconnect does not restart acquisition/gates.
+A recovery collects fresh occupancy while retaining active point knowledge and
+current cyclic observations. Previous absence proof stops as soon as recovery
+begins. After the collection closes, previously occupied points remain active
+until the fresh collection explicitly proves their namespace empty. Carried
+points supply no new coverage or authority. A new occupied counterpart at the
+same numeric address remains quarantined while both namespaces are possible.
+State validity still depends on current cyclic observations and conflict guards.
+Confirmed known and blank names can carry within the panel generation. Timeout
+and error outcomes get a fresh bounded lookup budget when an occupancy recovery
+round finishes. Their journaled readable paths remain eligible for migration once
+a replacement is confirmed. A panel or transport reset cancels pending recovery.
+MQTT reconnect leaves panel acquisition and the traffic gate running independently.
 
 ## F7: structural caching and dirty-state work
 

@@ -32,22 +32,25 @@ export default class Discovery {
     }
 
     finishOccupancy(now = Date.now()) {
+        (this.candidate ?? this.occupancy).closed = true
         if (this.candidate) {
             const previous = this.points
             this.occupancy = this.candidate
             this.candidate = null
+            this.occupancy.carryForward(previous)
+            this.nameAttempts.clear()
             for (const point of this.points.values()) {
+                if (['timeout', 'error'].includes(point.nameStatus)) { point.nameStatus = 'pending' }
                 const prior = previous.get(point.address)
                 if (!point.occupancyConflict && point.kind !== 'unsupported_overlap' && prior &&
                     !prior.occupancyConflict && prior.kind === point.kind && prior.ext === point.ext &&
-                    ['known', 'blank', 'timeout', 'error'].includes(prior.nameStatus)) {
+                    ['known', 'blank'].includes(prior.nameStatus)) {
                     for (const field of ['name', 'nameStatus', 'rawName', 'areas', 'mb', 'areaDevice']) {
                         if (prior[field] !== undefined) { point[field] = prior[field] }
                     }
                 }
             }
         }
-        this.occupancy.closed = true
         const incomplete = this.occupancy.received.size !== 2 || this.occupancy.conflicted
         this.recoveryAt = incomplete && this.recoveryRound < 2 ? now + 30000 * (this.recoveryRound + 1) : null
         if (incomplete) {

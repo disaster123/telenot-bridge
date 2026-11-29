@@ -85,7 +85,7 @@ it('F5 automatic recovery respects real refresh/control barriers instead of bypa
     store.close()
 })
 
-it('F5 carries safe final name outcomes within a generation and cancels/preempts recovery replies', () => {
+it('F5 renews transient name lookups within a generation and cancels/preempts recovery replies', () => {
     const d = new Discovery()
     let now = 0
     for (let attempt = 0; attempt < 3; attempt++) {
@@ -100,10 +100,10 @@ it('F5 carries safe final name outcomes within a generation and cancels/preempts
     d.advance(now + 4001); d.nextRequest(now + 4252)
     d.ingest(packet(0x71, 254), now + 4253); d.ingest(packet(0x72), now + 4253)
     d.advance(now + 8253)
-    expect(d.points.get(0).nameStatus).toBe('timeout')
-    expect(d.names).toEqual([])
-    expect(d.nextRequest(now + 9000)).toBeNull()
-    expect(d.nameAttempts.get(0)).toBe(2)
+    expect(d.points.get(0).nameStatus).toBe('pending')
+    expect(d.names).toEqual([0])
+    expect(d.nextRequest(now + 9000)).not.toBeNull()
+    expect(d.nameAttempts.get(0)).toBe(1)
     d.reset()
     expect(d.candidate).toBeNull()
     expect(d.pending).toBeNull()

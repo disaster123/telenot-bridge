@@ -16,8 +16,8 @@ export function coverageRanges(addresses, limit = 32) {
         `${addressHex(start)}-${addressHex(end)}`), rangesTruncated: ranges.length > limit }
 }
 
-// No capture proves an input ceiling. Only coverage of the entire 16-bit input
-// namespace can authorize deletion; receiving one input/output block cannot.
+// Fresh coverage proves individual absence. Full namespace coverage is needed
+// to mark the collection authoritative.
 export default class Occupancy {
     constructor(diagnose = () => {}) {
         this.diagnose = diagnose
@@ -104,6 +104,26 @@ export default class Occupancy {
 
     unoccupied(address, ext) {
         return this.closed && !this.isConflicted(address, ext) && this.coverage.get(ext)?.get(address) === 1
+    }
+
+    carryForward(previousPoints) {
+        // Merge active point knowledge only. Coverage, conflicts and authority
+        // still describe the fresh collection.
+        for (const prior of previousPoints.values()) {
+            const {address} = prior
+            const fresh = this.points.get(address)
+            if (fresh?.kind === 'unsupported_overlap') { continue }
+            const namespaces = prior.kind === 'unsupported_overlap' ? [0x71, 0x72] : [prior.ext]
+            const surviving = namespaces.filter(ext => !this.unoccupied(address, ext))
+            if (!surviving.length) { continue }
+
+            const ext = fresh?.ext ?? surviving[0]
+            const overlap = surviving.some(namespace => namespace !== ext)
+            const point = fresh ?? {...prior, ext, kind: pointKind(address, ext)}
+            if (overlap) { point.kind = 'unsupported_overlap' }
+            if (overlap || this.isConflicted(address, ext)) { this.invalidatePoint(point) }
+            this.points.set(address, point)
+        }
     }
 
     get authoritative() {
