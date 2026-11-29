@@ -1,3 +1,4 @@
+import {addSyntheticPoint} from './helpers/points.mjs'
 import { jest, describe, it, expect, afterEach } from '@jest/globals'
 import Publisher from '../src/services/native/NativePublisher.mjs'
 import Discovery from '../src/services/native/Discovery.mjs'
@@ -19,8 +20,7 @@ function setup() {
     const d = new Discovery()
     const s = new Store()
     const add = (address = 7, ext = 0x71, name = 'Kontakt Küche', nameStatus = 'known') => {
-        d.occupancy.ingest({occupancy: true, device: 0, address, ext, bits: Buffer.from([254])})
-        Object.assign(d.points.get(address), {name, nameStatus})
+        addSyntheticPoint(d, address, ext, name, nameStatus)
     }
     const status = (address = 7, ext = 1, bit = 254) => s.ingest({kind: 'data', records: [
         {kind: 'block', address, ext, device: 0, bits: Buffer.from([bit])}]})
@@ -164,12 +164,14 @@ describe('AP13 readable rename and retained lifecycle', () => {
         d.reset()
         s.reset()
         d.phase = 'complete'
+    d.occupancy.closed = true
         await snapshot()
         await settle(p)
         expect(latest('Lesbar/Meldegruppen/Kontakt_Küche__0007')).toBe('UNKNOWN')
         expect(clears()).toHaveLength(0)
         expect(p.inventory.readablePoints).toHaveLength(1)
-        Object.defineProperty(d.occupancy, 'authoritative', {get: () => true})
+        d.occupancy.closed = true
+    Object.defineProperty(d.occupancy, 'authoritative', {get: () => true})
         await snapshot()
         await settle(p)
         expect(clears().some(w => w.topic.endsWith('/Lesbar/Meldegruppen/Kontakt_Küche__0007'))).toBe(true)

@@ -194,3 +194,15 @@ it('F8 rejects malformed/unsupported-only activity for liveness while accepting 
     expect(p.native.live).toBe(true)
     expect(p.native.store.alarmState()).toBe('disarmed')
 })
+
+it('F6 occupancy contradictions suppress the general alarm despite otherwise fresh verified cyclic bits', async () => {
+    const {p} = panel()
+    await p.init()
+    await p.socketHandler.handleData(block(0x530, 2, [0xfd]))
+    expect(p.stateManager.determineAlarmState()).toBe('armed_home')
+    p.native.discovery.occupancy.ingest({occupancy: true, device: 0, address: 0x530, ext: 0x72, bits: Buffer.from([254])})
+    p.native.discovery.occupancy.ingest({occupancy: true, device: 0, address: 0x530, ext: 0x72, bits: Buffer.from([255])})
+    expect(p.stateManager.determineAlarmState()).toBeNull()
+    await p.socketHandler.handleData(block(0x530, 2, [0xfd]))
+    expect(p.stateManager.determineAlarmState()).toBeNull()
+})

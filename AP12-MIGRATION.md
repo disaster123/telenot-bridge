@@ -150,6 +150,7 @@ mosquitto_pub -h BROKER -t 'homeassistant/binary_sensor/telenot/EXACT_OLD_ENTITY
 or bulk-clear shared prefixes. Do not clear `<publishTopic>/native/#`, its inventory,
 readable journal, current general state, command or global availability topics.
 Those belong to the current runtime and its conservative cleanup transactions.
-Missing native addresses remain subject to authoritative coverage; AP12 does not
-relax the F16 gate. Broker retained deletion does not necessarily delete existing
+AP12 did not relax F16. Subsequent [F3/F6 follow-ups](REVIEW-FOLLOWUPS.md) permit
+only explicitly proven-empty historical namespace/addresses after completed
+collection; unobserved/conflicting addresses remain protected. Broker retained deletion does not necessarily delete existing
 ioBroker objects or user automations: handle those manually after verification.

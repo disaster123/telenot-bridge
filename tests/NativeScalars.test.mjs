@@ -1,3 +1,4 @@
+import {addSyntheticPoint} from './helpers/points.mjs'
 import { jest, describe, it, expect, afterEach } from '@jest/globals'
 import Publisher from '../src/services/native/NativePublisher.mjs'
 import Discovery from '../src/services/native/Discovery.mjs'
@@ -14,8 +15,7 @@ function setup() {
     const d = new Discovery()
     const s = new Store()
     const add = (address, ext, name = 'Anonymous point', nameStatus = 'known') => {
-        d.occupancy.ingest({occupancy: true, device: 0, address, ext, bits: Buffer.from([0xfe])})
-        Object.assign(d.points.get(address), {name, nameStatus})
+        addSyntheticPoint(d, address, ext, name, nameStatus)
     }
     const status = (address, ext, raw = 255) => s.ingest({kind: 'data', records: [
         {kind: 'block', address, ext, device: 0, bits: Buffer.from([raw])}]})

@@ -65,7 +65,7 @@ export function scalarValues(point, value, points, store) {
         result.status_label = LABELS.get(point.address) ?? 'UNKNOWN'
     } else if (profile.group === 'reporting_areas') {
         const bypass = points.get(point.address + 0x80)
-        const confirmed = bypass && scalarProfile(bypass)?.group === 'reporting_area_bypasses'
+        const confirmed = !point.occupancyConflict && bypass && !bypass.occupancyConflict && scalarProfile(bypass)?.group === 'reporting_area_bypasses'
         const disabled = confirmed ? store.get(bypass.address, 2) : null
         result.disabled = disabled?.valid ? disabled.state : 'UNKNOWN'
         result.disabled_valid = String(disabled?.valid === true)

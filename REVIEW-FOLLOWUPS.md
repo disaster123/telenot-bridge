@@ -80,3 +80,43 @@ delayed subscription preserving old journal knowledge, retained-before-probe ord
 reconnect re-recovery and empty-broker startup. This is broker software verification,
 not hardware or proof for other brokers. Full package totals are recorded in the
 final validation section after all follow-ups.
+
+## F3 / F6: scoped absence proof and contradictions
+
+A completed bounded occupancy collection can now retire a historical **namespace/
+address** explicitly observed unoccupied, even when global theoretical coverage is
+incomplete. Unobserved addresses, unsupported evidence, and sticky conflicting
+addresses are never absence proof. Current overlap stays discoverable as invalid,
+with no guessed namespace alias. Global `occupancyAuthoritative` remains the honest
+full-coverage metadata; known installation ranges are not hardcoded. F16's universal
+extent question is only mitigated for individually observed addresses, not solved.
+
+The schema-1 inventory adds optional validated `pointProfiles` (address/ext) and
+`unscopedAddresses` cleanup metadata, alongside existing scalar/readable journals.
+Historical scalar/readable groups prove their own protocol namespace only. Old
+inventories lacking JSON namespace metadata are treated conservatively: a shared
+JSON address inside the supported output window needs input AND output absence
+proof; outside it only the supported input namespace can apply. A still-current
+counterpart at the same numeric address always protects the shared JSON topic,
+while an explicitly empty historical namespace may retire only its own scalar/
+readable paths. No name-based mapping. Journal ACK, live proof version/collection,
+revision, store generation and MQTT epoch guard each cleanup transaction. Failed
+tombstones preserve all needed metadata for retry/restart. A new collection aborts
+old absence work even before a coalesced snapshot observes it.
+
+Contradictions within a scan are sticky per namespace/address; later identical
+records cannot erase them. Occupied points remain present with additive
+`occupancyConflict: true`, null/untrusted name/area/MB/raw metadata, unsupported
+name status and unknown/invalid state. Fresh cyclic data alone cannot override the
+conflict. Paired bypass projection and the general verified area-1 alarm honor the
+same uncertainty. Conflicted/overlapping points are not queried for names and do
+not create permanent false-missing state barriers in the adaptive name gate;
+remaining safe points still require genuine fresh cyclic coverage. Only a separate
+fresh coherent collection can resolve the conflict (bounded recovery below).
+
+Publisher-only adjacent-point fixtures now declare synthetic point metadata
+without implicitly asserting contradictory overlapping one-occupied-byte blocks.
+Wire-level proof/conflict tests use actual complete anonymous blocks, covering
+positive/negative partial proof, unobserved bits, namespace replacement, ambiguous
+old JSON, sticky contradictions, metadata/state masking, alarm suppression,
+non-stalling gate and interrupted/reset cleanup.

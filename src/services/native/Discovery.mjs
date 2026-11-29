@@ -28,8 +28,9 @@ export default class Discovery {
     }
 
     finishOccupancy() {
+        this.occupancy.closed = true
         this.phase = 'names'
-        this.names = [...this.points.keys()].sort((a, b) => a - b)
+        this.names = [...this.points.values()].filter(point => !point.occupancyConflict && point.kind !== 'unsupported_overlap').map(point => point.address).sort((a, b) => a - b)
         this.changed()
     }
 
@@ -75,7 +76,7 @@ export default class Discovery {
             this.changed()
             return null
         }
-        if (this.points.get(address).kind === 'unsupported_overlap') {
+        if ((this.points.get(address).kind === 'unsupported_overlap' || this.points.get(address).occupancyConflict)) {
             this.points.get(address).nameStatus = 'unsupported'
             this.names.shift()
             this.changed()

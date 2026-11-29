@@ -25,6 +25,11 @@ export default class Occupancy {
         this.returned = new Map([[0x71, new Set()], [0x72, new Set()]])
         this.points = new Map()
         this.conflicted = false
+        this.closed = false
+        this.version = 0
+        this.received = new Set()
+        this.conflicts = new Map([[0x71, new Set()], [0x72, new Set()]])
+        this.unsupported = new Map([[0x71, new Set()], [0x72, new Set()]])
     }
 
     ingest(block) {
@@ -34,9 +39,18 @@ export default class Occupancy {
         if (block.device !== 0) {
             this.conflicted = true
             this.diagnose('unsupported-occupancy-device')
+            eachBit(block, address => {
+                this.unsupported.get(block.ext)?.add(address)
+                const point = this.points.get(address)
+                if (point) { this.invalidatePoint(point) }
+            })
+            this.version++
             return false
         }
         const coverage = this.coverage.get(block.ext)
+        if (!coverage) { return false }
+        this.received.add(block.ext)
+        this.version++
         eachBit(block, (address, rawBit) => {
             this.returned.get(block.ext).add(address)
             if (block.ext === 0x72 && (address < 0x500 || address >= 0x780)) {
@@ -50,6 +64,7 @@ export default class Occupancy {
             if (previous !== undefined && previous !== rawBit) {
                 this.conflicted = true
                 this.diagnose('inconsistent-occupancy')
+                this.conflicts.get(block.ext).add(address)
             }
             coverage.set(address, rawBit)
             if (!rawBit) {
@@ -57,6 +72,9 @@ export default class Occupancy {
                 if (existing && existing.ext !== block.ext) {
                     this.conflicted = true
                     existing.kind = 'unsupported_overlap'
+                    this.conflicts.get(0x71).add(address)
+                    this.conflicts.get(0x72).add(address)
+                    this.invalidatePoint(existing)
                     this.diagnose('overlapping-input-output-address')
                     return
                 }
@@ -66,8 +84,26 @@ export default class Occupancy {
                         areas: null, mb: null, rawName: null })
                 }
             }
+            if (this.isConflicted(address, block.ext)) {
+                const point = this.points.get(address)
+                if (point) { this.invalidatePoint(point) }
+            }
         })
         return true
+    }
+
+    invalidatePoint(point) {
+        Object.assign(point, {occupancyConflict: true, name: null, nameStatus: 'unsupported',
+            rawName: null, areas: null, mb: null, areaDevice: null})
+    }
+
+    isConflicted(address, ext) {
+        return this.conflicts.get(ext)?.has(address) || this.unsupported.get(ext)?.has(address) ||
+            this.points.get(address)?.kind === 'unsupported_overlap'
+    }
+
+    unoccupied(address, ext) {
+        return this.closed && !this.isConflicted(address, ext) && this.coverage.get(ext)?.get(address) === 1
     }
 
     get authoritative() {

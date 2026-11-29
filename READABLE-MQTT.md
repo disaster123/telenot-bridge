@@ -111,7 +111,10 @@ Interrupted transactions retain all needed cleanup knowledge for a new process.
 
 A missing address, or a change to a different protocol namespace, is **not** a
 same-point name change. Its old readable leaves stay `UNKNOWN` and journaled until
-the unchanged authoritative occupancy/deletion gate permits removal. Pending name
+a completed collection explicitly proves that historical namespace/address empty,
+without conflict. Global authority is stronger proof, not a requirement to retire
+an individually proven-empty path. Unobserved addresses remain protected. See
+[F3/F6 proof rules](REVIEW-FOLLOWUPS.md). Pending name
 acquisition alone never clears an older path. Scalar technical topics remain
 subject to their existing conservative cleanup rule. Exact-topic queue cancellation
 prevents delayed old values from resurfacing and preserves unrelated prefix-sharing

@@ -136,21 +136,25 @@ per address across all blocks. The reference establishes the output window
 this implementation requires coverage of all 65536 input bits and the entire
 verified output window, without contradictory bits or namespace conflicts, before
 marking occupancy authoritative. This is deliberately conservative: real panels
-may send smaller ranges, in which case discovery works but retained deletion stays
-disabled. There is no guessed input ceiling or administrator override that silently
+may send smaller ranges. F3 now permits individually proven-empty addresses to
+retire without claiming global authority; unobserved addresses remain protected. There is no guessed input ceiling or administrator override that silently
 turns partial coverage into proof. Hardware captures are needed to justify a tighter
 complete input profile.
 
-Cleanup requires an authoritative completed scan. The retained inventory first
-journals every removed address in `cleanupAddresses`. After its QoS1 acknowledgment,
-removed point topics are cleared with **true zero-byte Buffer payloads**, sequentially.
-Only after those acknowledgments is the final inventory committed with an empty
-journal. Interruption retains deletion knowledge for the next process. Partial
-scans preserve that journal and never delete retained point topics. JSON payload
-mode leaves zero-byte Buffer tombstones intact. Invalidating a panel generation
-also removes owned in-flight QoS1 packets from MQTT.js's outgoing replay store.
-Already transmitted broker messages cannot be retracted; current invalidation
-payloads supersede them.
+Cleanup requires a completed bounded collection and explicit conflict-free absence
+proof for each historical namespace/address (or the stronger global proof).
+Unobserved/unsupported/conflicting addresses remain journaled. Shared JSON addresses
+are protected while a counterpart is current; ambiguous old namespace history needs
+all relevant supported namespaces proven empty. Technical scalar/readable paths
+may retire independently for an explicitly empty historical namespace. See
+[F3/F6 scope and additive namespace journal](REVIEW-FOLLOWUPS.md).
+
+The inventory first journals old paths/addresses, then ACKs replacements where
+applicable, then clears exact retired topics using true zero-byte Buffer payloads,
+and only then commits the reduced journal. Partial global coverage never licenses
+deletion of unobserved addresses. JSON mode preserves zero-byte tombstones.
+Invalidation removes owned in-flight QoS1 packets from MQTT.js replay; messages
+already transmitted cannot be retracted and current invalidation supersedes them.
 
 ## Verification and remaining uncertainty
 

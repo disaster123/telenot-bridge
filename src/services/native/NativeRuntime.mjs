@@ -131,7 +131,7 @@ export default class NativeRuntime {
             this.trafficTimer = null
         }
         const points = [...this.discovery.points.values()]
-        const valid = points.filter(point => point.kind !== 'unsupported_overlap' &&
+        const valid = points.filter(point => !point.occupancyConflict && point.kind !== 'unsupported_overlap' &&
             this.store.get(point.address, point.ext === 0x71 ? 1 : 2).valid).length
         const {inputs, outputs, ackPolls, queryPolls} = this.traffic
         const signature = `${this.store.generation}:${this.live}:${this.discovery.phase}:${inputs.blocks}:${outputs.blocks}:${ackPolls}:${queryPolls}:${valid}:${points.length}`
@@ -169,7 +169,7 @@ export default class NativeRuntime {
     monitorFreshness() {
         const points = [...this.discovery.points.values()]
         const present = new Set(points.map(point => point.address))
-        const fresh = new Set(points.filter(point => point.kind !== 'unsupported_overlap' &&
+        const fresh = new Set(points.filter(point => !point.occupancyConflict && point.kind !== 'unsupported_overlap' &&
             this.store.get(point.address, point.ext === 0x71 ? 1 : 2).valid).map(point => point.address))
         for (const address of this.lastFresh) {
             if (present.has(address) && !fresh.has(address)) {
@@ -204,7 +204,7 @@ export default class NativeRuntime {
         this.progressKey = key
         const points = [...this.discovery.points.values()]
         const count = status => points.filter(point => point.nameStatus === status).length
-        const valid = points.filter(point => point.kind !== 'unsupported_overlap' &&
+        const valid = points.filter(point => !point.occupancyConflict && point.kind !== 'unsupported_overlap' &&
             this.store.get(point.address, point.ext === 0x71 ? 1 : 2).valid).length
         const coverage = this.discovery.occupancy.summary()
         // One summary per phase/generation, with counts only; never panel names
@@ -213,7 +213,8 @@ export default class NativeRuntime {
     }
 
     alarmState() {
-        const internal = this.live ? this.store.alarmState() : null
+        const conflict = [0x530, 0x531, 0x532, 0x533].some(address => this.discovery.occupancy.isConflicted(address, 0x72))
+        const internal = this.live && !conflict ? this.store.alarmState() : null
         if (internal === 'disarmed') {
             this.service.virtualStateHandler.resetVirtualModes()
         }

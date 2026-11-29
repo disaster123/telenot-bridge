@@ -11,6 +11,7 @@ function setup() {
     p.ready = true // Isolated publication tests start after successful journal recovery.
     const d = new Discovery()
     d.phase = 'complete'
+    d.occupancy.closed = true
     const store = new Store()
     return {p, d, store, mqtt, writes}
 }
@@ -31,7 +32,8 @@ describe('retained native lifecycle', () => {
     it('journals deletion knowledge before zero-byte retained clears and commits inventory last', async () => {
         const {p, d, store, writes} = setup()
         p.readPrior(prior())
-        Object.defineProperty(d.occupancy, 'authoritative', {get: () => true})
+        d.occupancy.closed = true
+    Object.defineProperty(d.occupancy, 'authoritative', {get: () => true})
         p.snapshot(d, store, true)
         await p.cleaning
         const clears = writes.filter(([, value]) => Buffer.isBuffer(value))
@@ -46,7 +48,8 @@ describe('retained native lifecycle', () => {
     it('preserves the journal on interruption and prevents further deletion after panel reset', async () => {
         const {p, d, store, mqtt} = setup()
         p.readPrior(prior())
-        Object.defineProperty(d.occupancy, 'authoritative', {get: () => true})
+        d.occupancy.closed = true
+    Object.defineProperty(d.occupancy, 'authoritative', {get: () => true})
         let release
         mqtt.publish.mockImplementationOnce(() => new Promise(r => {release = r}))
         p.snapshot(d, store, true)
@@ -79,6 +82,7 @@ it('F17 journals scalar cleanup across interruptions and never deletes on partia
     p.snapshot(d, store, true)
     expect(mqtt.publish).not.toHaveBeenCalled()
     expect(p.inventory.scalarPoints).toEqual([{address: 0x570, group: 'reporting_areas'}])
+    d.occupancy.closed = true
     Object.defineProperty(d.occupancy, 'authoritative', {get: () => true})
     mqtt.publish.mockImplementation(async (topic, value) => {
         writes.push([topic, value])
@@ -90,6 +94,7 @@ it('F17 journals scalar cleanup across interruptions and never deletes on partia
     expect(p.inventory.scalarPoints).toHaveLength(1)
     const next = setup()
     next.p.readPrior(JSON.stringify(p.inventory))
+    next.d.occupancy.closed = true
     Object.defineProperty(next.d.occupancy, 'authoritative', {get: () => true})
     next.p.snapshot(next.d, next.store, true)
     await next.p.cleaning
@@ -123,6 +128,7 @@ it('F17 invalidates a superseded namespace but clears its scalar topics only aft
     p.snapshot(d, store, true)
     expect(mqtt.queuePublish.mock.calls.filter(([t]) => t.endsWith('/inputs/0510/valid')).at(-1)[1]).toBe('false')
     expect(mqtt.publish).not.toHaveBeenCalled()
+    d.occupancy.closed = true
     Object.defineProperty(d.occupancy, 'authoritative', {get: () => true})
     p.snapshot(d, store, true)
     await p.cleaning

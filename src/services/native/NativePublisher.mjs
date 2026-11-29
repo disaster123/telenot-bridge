@@ -22,6 +22,8 @@ export default class NativePublisher {
         this.cleaning = null
         this.inventory = null
         this.scalarPoints = new Map()
+        this.pointProfiles = new Map()
+        this.unscopedAddresses = new Set()
         this.readablePoints = new Map()
         this.readableDurable = new Set()
         this.readableSource = null
@@ -52,12 +54,25 @@ export default class NativePublisher {
     }
 
     snapshot(discovery, store, live) {
+        this.discovery = discovery
         const points = [...discovery.points.values()].sort((a, b) => a.address - b.address)
+        const previous = this.known
         this.known = new Map(points.map(p => [p.address, p]))
+        for (const [address, point] of previous) {
+            if (!this.known.has(address)) {
+                this.emit(`points/${addressHex(address)}/state`, {...point, name: null, nameStatus: 'unknown',
+                    rawName: null, areas: null, mb: null, state: null, rawBit: null, active: null,
+                    valid: false, generation: store.generation})
+            }
+        }
         const complete = discovery.phase === 'complete'
         const coverage = discovery.occupancy.summary()
         for (const point of points) {
             this.remembered.add(point.address)
+            this.pointProfiles.set(`${point.ext}:${point.address}`, {address: point.address, ext: point.ext})
+            if (point.kind === 'unsupported_overlap') {
+                for (const ext of [0x71, 0x72]) { this.pointProfiles.set(`${ext}:${point.address}`, {address: point.address, ext}) }
+            }
             const profile = scalarProfile(point)
             if (profile) {
                 this.scalarPoints.set(profileKey(profile), profile)
@@ -71,7 +86,7 @@ export default class NativePublisher {
             generation: store.generation, valid: live, points }, complete && coverage.authoritative && live)
         let stateSync = live && coverage.inputs > 0 && coverage.outputs > 0
         for (const point of points) {
-            const value = point.kind === 'unsupported_overlap'
+            const value = (point.kind === 'unsupported_overlap' || point.occupancyConflict)
                 ? { state: null, rawBit: null, active: null, valid: false, generation: store.generation }
                 : store.get(point.address, point.ext === 0x71 ? 1 : 2)
             stateSync &&= value.valid
@@ -139,7 +154,7 @@ export default class NativePublisher {
             if (!profile || !this.readablePoints.has(readableKey(profile)) || !this.readableDurable.has(readableKey(profile))) {
                 continue
             }
-            const value = source.store.get(point.address, point.ext === 0x71 ? 1 : 2)
+            const value = point.occupancyConflict ? {valid: false, state: null} : source.store.get(point.address, point.ext === 0x71 ? 1 : 2)
             const scalar = scalarValues(point, value, this.known, source.store)
             const values = readableValues(profile, this.inventory.valid ? scalar.values : {valid: 'false', disabled_valid: 'false'})
             const suffixes = readableSuffixes(profile)
@@ -286,6 +301,27 @@ export default class NativePublisher {
                 new Set([...this.readablePoints.keys(), ...readablePoints.map(readableKey)]).size > MAX_READABLE_POINTS) {
                 throw new Error('Invalid retained readable journal')
             }
+            const validProfile = profile => Number.isInteger(profile?.address) && profile.address >= 0 && profile.address <= 65535 &&
+                (profile.ext === 0x71 || profile.ext === 0x72 && profile.address >= 0x500 && profile.address < 0x780)
+            const pointProfiles = prior.pointProfiles ?? []
+            const unscoped = prior.unscopedAddresses ?? []
+            if (!Array.isArray(pointProfiles) || pointProfiles.length > 131072 || !pointProfiles.every(validProfile) ||
+                !Array.isArray(unscoped) || unscoped.length > 65536 || !unscoped.every(a => Number.isInteger(a) && a >= 0 && a <= 65535)) {
+                throw new Error('Invalid retained namespace journal')
+            }
+            if (prior.points.some(point => point.device !== undefined && point.device !== 0 ||
+                point.ext !== undefined && !validProfile(point))) { throw new Error('Unsupported retained point namespace') }
+            const profiles = [...pointProfiles, ...prior.points.filter(validProfile)]
+            const scoped = new Set(profiles.map(profile => profile.address))
+            for (const profile of profiles) {
+                this.pointProfiles.set(`${profile.ext}:${profile.address}`, {address: profile.address, ext: profile.ext})
+            }
+            for (const point of prior.points.filter(point => point.kind === 'unsupported_overlap')) {
+                for (const ext of [0x71, 0x72]) { this.pointProfiles.set(`${ext}:${point.address}`, {address: point.address, ext}) }
+            }
+            for (const address of [...unscoped, ...addresses.filter(address => !scoped.has(address))]) {
+                this.unscopedAddresses.add(address)
+            }
             for (const address of addresses) {
                 this.remembered.add(address)
             }
@@ -346,7 +382,9 @@ export default class NativePublisher {
             const right = readableKey(b)
             return left < right ? -1 : left > right ? 1 : 0
         })
-        const next = { ...inventory, cleanupAddresses, scalarPoints, readablePoints }
+        const pointProfiles = [...this.pointProfiles.values()].sort((a, b) => a.address - b.address || a.ext - b.ext)
+        const unscopedAddresses = [...this.unscopedAddresses].sort((a, b) => a - b)
+        const next = { ...inventory, cleanupAddresses, scalarPoints, readablePoints, pointProfiles, unscopedAddresses }
         if (JSON.stringify(next) !== JSON.stringify(this.inventory) || authoritative !== this.authoritative) {
             this.revision++
         }
@@ -358,6 +396,24 @@ export default class NativePublisher {
         }
     }
 
+    absenceProof(address, ext) {
+        const discovery = this.discovery
+        const occupancy = discovery?.occupancy
+        return discovery?.phase !== 'occupancy' && occupancy?.closed &&
+            !occupancy.isConflicted(address, ext) &&
+            (this.authoritative || occupancy.unoccupied(address, ext))
+    }
+
+    jsonAbsenceProof(address) {
+        if (this.known.has(address)) { return false }
+        const extensions = new Set([0x71, 0x72].filter(ext => this.pointProfiles.has(`${ext}:${address}`)))
+        if (this.unscopedAddresses.has(address) || !extensions.size) {
+            extensions.add(0x71)
+            if (address >= 0x500 && address < 0x780) { extensions.add(0x72) }
+        }
+        return [...extensions].every(ext => this.absenceProof(address, ext))
+    }
+
     cleanup() {
         if (this.cleaning) {
             this.cleanupRequested = true
@@ -367,8 +423,9 @@ export default class NativePublisher {
         const inventory = this.inventory
         const points = new Map((inventory?.points ?? []).map(point => [point.address, point]))
         const desired = new Set([...points.values()].map(scalarProfile).filter(Boolean).map(profileKey))
-        const stale = this.authoritative ? (inventory?.scalarPoints ?? []).filter(profile => !desired.has(profileKey(profile))) : []
-        const removed = this.authoritative ? inventory?.cleanupAddresses ?? [] : []
+        const stale = (inventory?.scalarPoints ?? []).filter(profile => !desired.has(profileKey(profile)) &&
+            this.absenceProof(profile.address, profile.group === 'inputs' ? 0x71 : 0x72))
+        const removed = (inventory?.cleanupAddresses ?? []).filter(address => this.jsonAbsenceProof(address))
         const replacements = new Map()
         const retired = (inventory?.readablePoints ?? []).filter(profile => {
             const replacement = readableProfile(points.get(profile.address) ?? {})
@@ -381,7 +438,7 @@ export default class NativePublisher {
                 replacements.set(readableKey(profile), replacement)
                 return true
             }
-            return this.authoritative
+            return this.absenceProof(profile.address, profile.group === 'inputs' ? 0x71 : 0x72)
         })
         const uncommitted = (inventory?.readablePoints ?? []).some(profile => !this.readableDurable.has(readableKey(profile)))
         if (this.closed || !this.ready || !inventory?.valid ||
@@ -389,15 +446,21 @@ export default class NativePublisher {
             return
         }
         const revision = this.revision
+        const proof = this.discovery?.occupancy
+        const proofVersion = proof?.version
+        const needsAbsence = removed.length || stale.length || retired.some(profile => !replacements.has(readableKey(profile)))
         const epoch = this.mqtt.connectionEpoch
-        const current = () => !this.closed && this.ready && !this.recoveryRejected && this.revision === revision && this.inventory?.valid &&
+        const current = () => !this.closed && this.ready && !this.recoveryRejected && this.revision === revision &&
+            this.discovery?.occupancy === proof && proof?.version === proofVersion &&
+            (!needsAbsence || proof?.closed && this.discovery?.phase !== 'occupancy') && this.inventory?.valid &&
             epoch === this.mqtt.connectionEpoch && this.mqtt.isConnected() &&
             this.readableSource?.store.generation === inventory.generation && !this.readableSource.store.closed
         const replacementCurrent = profile => {
             const actual = readableProfile(this.known.get(profile.address) ?? {})
             return actual && readableKey(actual) === readableKey(profile)
         }
-        const technical = removed.map(address => `points/${addressHex(address)}/state`)
+        const jsonAddresses = new Map(removed.map(address => [`points/${addressHex(address)}/state`, address]))
+        const technical = [...jsonAddresses.keys()]
         for (const profile of stale) {
             technical.push(...scalarFields(profile).map(field => `${scalarPrefix(profile)}/${field}`))
         }
@@ -437,6 +500,10 @@ export default class NativePublisher {
             }
             for (const suffix of [...technical, ...readable]) {
                 const replacement = replacementBySuffix.get(suffix)
+                // Recheck live collection state even before a coalesced snapshot
+                // observes a new scan/revision. Never tombstone a current JSON point.
+                const address = jsonAddresses.get(suffix)
+                if (address !== undefined && !this.jsonAbsenceProof(address)) { return }
                 if (!current() || replacement && !replacementCurrent(replacement)) {
                     return
                 }
@@ -452,11 +519,15 @@ export default class NativePublisher {
             }
             const final = { ...inventory, cleanupAddresses: inventory.cleanupAddresses.filter(address => !removedAddresses.has(address)),
                 scalarPoints: inventory.scalarPoints.filter(profile => !staleKeys.has(profileKey(profile))),
-                readablePoints: inventory.readablePoints.filter(profile => !retiredKeys.has(readableKey(profile))) }
+                readablePoints: inventory.readablePoints.filter(profile => !retiredKeys.has(readableKey(profile))),
+                pointProfiles: inventory.pointProfiles.filter(profile => !removedAddresses.has(profile.address)),
+                unscopedAddresses: inventory.unscopedAddresses.filter(address => !removedAddresses.has(address)) }
             await this.mqtt.publish(`${this.base}/inventory`, JSON.stringify(final), {qos: 1, retain: true})
             if (current() && [...replacements.values()].every(replacementCurrent)) {
                 for (const address of removed) {
                     this.remembered.delete(address)
+                    this.unscopedAddresses.delete(address)
+                    for (const ext of [0x71, 0x72]) { this.pointProfiles.delete(`${ext}:${address}`) }
                 }
                 for (const profile of stale) {
                     this.scalarPoints.delete(profileKey(profile))

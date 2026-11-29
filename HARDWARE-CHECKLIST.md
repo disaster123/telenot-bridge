@@ -85,7 +85,9 @@ occupancy/state byte values. Multiple blocks and gaps/overlap matter; counts alo
 are insufficient. These headers prove returned coverage for that scan, not a
 universal protocol ceiling. Independent panel/firmware proof of complete extent
 is still required to relax the conservative deletion gate. Partial acquisition
-must never delete missing technical/readable points.
+must never delete unobserved/conflicting technical/readable points. After F3, an
+explicitly proven-empty historical namespace/address may retire after collection
+completes, with journal/epoch guards; verify no current counterpart is cleared.
 
 ## Pending AP13 ioBroker appearance
 

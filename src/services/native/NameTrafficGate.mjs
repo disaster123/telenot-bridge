@@ -48,7 +48,7 @@ export default class NameTrafficGate {
     coverage(discovery, now) {
         const result = {ready: true, full: true, oldestMs: 0, missing: 0}
         for (const [label, ext, statusExt, size] of [['inputs', 0x71, 1, 65536], ['outputs', 0x72, 2, 640]]) {
-            const points = [...discovery.points.values()].filter(p => p.ext === ext)
+            const points = [...discovery.points.values()].filter(p => p.ext === ext && !p.occupancyConflict && p.kind !== 'unsupported_overlap')
             const covered = discovery.occupancy.coverage.get(ext)
             // Only the existing conservative complete namespace bounds prove
             // emptiness. A partial response with no points is not absence proof.
