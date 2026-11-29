@@ -156,3 +156,10 @@ been verified on the user's ioBroker/hardware installation. The prior user-verif
 F23 scheduling and working recovery are not changed or re-claimed as new tests.
 See [the hardware checklist](HARDWARE-CHECKLIST.md) for the AP13 local checks. Do not
 commit or share private names, captures or inventory/journal dumps from the panel.
+
+Before a broker reconnect replays readable values, a cache-only hook re-renders
+those values from the current store timestamps. This also handles a suspended
+event loop whose expiry callback has not run yet: an expired ON is replaced by
+UNKNOWN before replay, without duplicate writes or a GMS request. Existing selected
+tombstones for retired paths are preserved. Technical replay behavior and the
+hardware-verified F23 scheduler are unchanged.

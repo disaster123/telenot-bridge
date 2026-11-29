@@ -32,6 +32,7 @@ class MqttHandler {
         this.connectionPromise = null
         this.connectionEpoch = 0
         this.connectedListeners = new Set()
+        this.beforeReplayListeners = new Set()
     }
 
     async initialize() {
@@ -85,6 +86,9 @@ class MqttHandler {
                 this._isConnected = true
                 connectedOnce = true
                 this.logger.info('Connected to MQTT broker')
+                for (const listener of this.beforeReplayListeners) {
+                    listener()
+                }
                 this.updateAvailability(true)
                 for (const [topic, entry] of this.latestPublications) {
                     entry.published = 0
@@ -352,6 +356,11 @@ class MqttHandler {
         this.mqttPublisher?.cancelPending(mqttSupersededError, prefix, exact)
     }
 
+    onBeforeReplay(callback) {
+        this.beforeReplayListeners.add(callback)
+        return () => this.beforeReplayListeners.delete(callback)
+    }
+
     onConnected(callback) {
         this.connectedListeners.add(callback)
         return () => this.connectedListeners.delete(callback)
@@ -418,6 +427,7 @@ class MqttHandler {
         }
         this.closing = true
         this.connectedListeners.clear()
+        this.beforeReplayListeners.clear()
         this.rejectConnection?.(new Error('MQTT handler closed before startup completed'))
         this.mqttPublisher?.cancelPending(mqttShutdownError)
         this.panelDeadline = 0

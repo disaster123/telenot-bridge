@@ -20,6 +20,7 @@ export default class NativePublisher {
         this.readableDurable = new Set()
         this.readableSource = null
         this.cleanupRequested = false
+        this.preparingReplay = false
     }
 
     emit(suffix, payload, format = 'json') {
@@ -28,13 +29,17 @@ export default class NativePublisher {
         }
         const topic = `${this.base}/${suffix}`
         const message = format === 'scalar' ? payload : JSON.stringify(payload)
-        if (this.last.get(topic) === message) {
+        if (this.last.get(topic) === message && !this.preparingReplay) {
             return
         }
         this.last.set(topic, message)
         const options = { qos: 1, retain: true }
         if (format === 'scalar') {
             options.payloadFormat = 'scalar'
+        }
+        if (this.preparingReplay) {
+            this.mqtt.observePublication(topic, message, options)
+            return // Cache-only: the connection owner replays each topic once.
         }
         this.mqtt.queuePublish(topic, message, options, () => {},
             (error) => this.diagnose(`mqtt-publication-failed: ${error.message}`))
@@ -101,6 +106,10 @@ export default class NativePublisher {
             return // An uncommitted new path has never been published.
         }
         for (const suffix of readableSuffixes(profile)) {
+            const cached = this.mqtt.latestPublications?.get(`${this.base}/${suffix}`)?.message
+            if (this.preparingReplay && Buffer.isBuffer(cached) && !cached.length) {
+                continue // Preserve an already selected tombstone for a retired path.
+            }
             this.emit(suffix, 'UNKNOWN', 'scalar')
         }
     }
@@ -150,8 +159,30 @@ export default class NativePublisher {
         }
     }
 
+    prepareReadableReplay() {
+        if (this.closed) {
+            return
+        }
+        this.preparingReplay = true
+        try {
+            const source = this.readableSource
+            if (!this.ready || !source || source.store.closed || source.store.generation !== source.generation ||
+                source.generation !== this.inventory?.generation || !this.inventory.valid) {
+                for (const profile of this.readablePoints.values()) {
+                    this.invalidateReadable(profile)
+                }
+            } else {
+                this.invalidateStaleReadable()
+                this.publishReadableSnapshot()
+            }
+        } finally {
+            this.preparingReplay = false
+        }
+    }
+
     start() {
         this.ready = false
+        this.removeBeforeReplay = this.mqtt.onBeforeReplay?.(() => this.prepareReadableReplay())
         this.receiveInventory = (topic, message, packet) => {
             if (topic !== `${this.base}/inventory` || !packet?.retain) {
                 return
@@ -421,6 +452,7 @@ export default class NativePublisher {
         this.revision++
         clearTimeout(this.readTimer)
         this.removeConnected?.()
+        this.removeBeforeReplay?.()
         this.mqtt.removeMessageListener?.(this.receiveInventory)
     }
 }

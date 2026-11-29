@@ -614,3 +614,45 @@ it('AP13 journals readable renames across MQTT epochs, cancels exact old paths a
         config.Connection.mqttConfig.use_json_payload = oldJson
     }
 })
+
+it('AP13 samples actual readable freshness before reconnect replay when expiry callbacks have not run', async () => {
+    const {default: Publisher} = await import('../src/services/native/NativePublisher.mjs')
+    const {default: Discovery} = await import('../src/services/native/Discovery.mjs')
+    const {default: Store} = await import('../src/services/native/AddressStateStore.mjs')
+    await start()
+    const p = new Publisher(handler, 'anonymous')
+    const d = new Discovery()
+    const store = new Store()
+    try {
+        p.start()
+        d.occupancy.ingest({occupancy: true, device: 0, address: 7, ext: 0x71, bits: Buffer.from([254])})
+        Object.assign(d.points.get(7), {name: 'Kontakt', nameStatus: 'known'})
+        const fresh = () => store.ingest({kind: 'data', records: [{kind: 'block', device: 0, address: 7, ext: 1, bits: Buffer.from([254])}]})
+        fresh()
+        p.snapshot(d, store, true)
+        await jest.advanceTimersByTimeAsync(1001)
+        const readable = `${p.base}/Lesbar/Meldegruppen/Kontakt__0007`
+        await handler.flushPublication(readable)
+        expect(handler.latestPublications.get(readable).message).toBe('ON')
+        client.connected = false
+        client.emit('offline')
+        // Advance wall time only, simulating a suspended event loop: the store's
+        // expiry callback has not executed and the retained cache still says ON.
+        jest.setSystemTime(Date.now() + 60001)
+        expect(handler.latestPublications.get(readable).message).toBe('ON')
+        const before = client.publish.mock.calls.length
+        client.connected = true
+        client.emit('connect')
+        await handler.flushPublication(readable)
+        const replay = client.publish.mock.calls.slice(before).filter(([topic]) => topic === readable)
+        expect(replay.map(([, value]) => value)).toEqual(['UNKNOWN'])
+        fresh()
+        p.snapshot(d, store, true)
+        await handler.flushPublication(readable)
+        expect(handler.latestPublications.get(readable).message).toBe('ON')
+    } finally {
+        p.close()
+        store.close()
+        await handler.close()
+    }
+})
