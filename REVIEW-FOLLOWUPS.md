@@ -52,8 +52,9 @@ arbitrary brokers/plugins/topics. Do not claim this barrier proves absence under
 arbitrary broker behavior. Alternative brokers/plugins/bridges require verifying
 that ordering before deployment. Missing echo/ACK or ACL failure keeps publication
 paused, with count-only diagnostics and a nonretained probe retry every 10 seconds.
-Malformed retained journals fail closed for this process; repair the reviewed exact
-retained inventory privately and restart. An unexpected unseen retained journal
+Malformed retained journals fail closed for the current MQTT connection epoch.
+After reconnect the bridge validates the retained inventory again and requires a
+new probe barrier. An unexpected unseen retained journal
 arriving after the barrier is an ordering violation: publication pauses visibly and
 valid old knowledge is merged. Duplicate known retained packets are harmless. A
 protocol-violating delayed journal cannot be anticipated before it arrives.
@@ -97,7 +98,10 @@ extent question is only mitigated for individually observed addresses, not solve
 
 The schema-1 inventory adds optional validated `pointProfiles` (address/ext) and
 `unscopedAddresses` cleanup metadata, alongside existing scalar/readable journals.
-Historical scalar/readable groups prove their own protocol namespace only. Old
+Historical scalar/readable groups prove their own protocol namespace only. On
+restore, validated journal addresses without a current point receive an invalid
+JSON state, including cleanup entries and profile-only addresses. Their journal
+records remain subject to the normal absence proof. Old
 inventories lacking JSON namespace metadata are treated conservatively: a shared
 JSON address inside the supported output window needs input AND output absence
 proof; outside it only the supported input namespace can apply. A still-current

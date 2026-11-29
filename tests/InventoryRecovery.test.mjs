@@ -81,8 +81,10 @@ it('F2 rejects stale epoch probes and fails closed on malformed or late unseen r
     expect(diagnose).toHaveBeenCalledWith('inventory-recovery-ordering-violation: publication paused')
     expect(p.remembered.has(7)).toBe(true)
     const next = setup()
+    const rejectedProbe = next.p.recovery.token
     next.p.receiveInventory(`${next.p.base}/inventory`, '{broken', {retain: true})
-    await barrier(next.p)
+    next.p.receiveInventory(`${next.p.base}/_recovery`, rejectedProbe, {retain: false})
+    await tick()
     expect(next.p.ready).toBe(false)
     expect(next.mqtt.queuePublish.mock.calls.some(([topic]) => topic.endsWith('/inventory'))).toBe(false)
 })

@@ -289,27 +289,18 @@ export default class NativePublisher {
     start() {
         this.ready = false
         this.removeBeforeReplay = this.mqtt.onBeforeReplay?.(() => {
-            this.ready = false
-            this.recovery = null
-            // Never replay an unrecovered inventory over broker cleanup knowledge.
-            this.mqtt.forgetPublications(`${this.base}/inventory`, true)
-            this.last.delete(`${this.base}/inventory`)
-            this.prepareReadableReplay()
+            if (this.resetRecoveryEpoch()) { this.prepareReadableReplay() }
         })
         this.receiveInventory = (topic, message, packet) => {
             if (this.closed || !this.mqtt.isConnected()) { return }
             if (topic === `${this.base}/inventory` && packet?.retain) {
                 const hash = createHash('sha256').update(message).digest('hex')
                 if (this.ready && !this.priorHashes.has(hash)) {
-                    this.ready = false
-                    this.recoveryRejected = true
-                    this.mqtt.forgetPublications(`${this.base}/inventory`, true)
+                    this.rejectRecovery()
                     this.diagnose('inventory-recovery-ordering-violation: publication paused')
                 }
                 if (!this.readPrior(message)) {
-                    this.recoveryRejected = true
-                    this.ready = false
-                    clearTimeout(this.readTimer)
+                    this.rejectRecovery()
                 } else if (this.priorHashes.size < 32) {
                     this.priorHashes.add(hash)
                 }
@@ -327,34 +318,62 @@ export default class NativePublisher {
         this.beginRecovery()
     }
 
-    beginRecovery() {
+    resetRecoveryEpoch() {
+        const epoch = this.mqtt.connectionEpoch
+        if (this.priorEpoch === epoch) { return false }
+        this.priorEpoch = epoch
+        this.priorHashes.clear()
+        this.recovery = null
+        this.recoveryRejected = false
+        this.ready = false
         clearTimeout(this.readTimer)
-        if (this.closed || this.ready || this.recoveryRejected || !this.mqtt.isConnected()) { return }
-        if (this.priorEpoch !== this.mqtt.connectionEpoch) {
-            this.priorHashes.clear()
-            this.priorEpoch = this.mqtt.connectionEpoch
-        }
+        // Never replay an unrecovered inventory over broker cleanup knowledge.
+        this.mqtt.forgetPublications(`${this.base}/inventory`, true)
+        this.last.delete(`${this.base}/inventory`)
+        return true
+    }
+
+    rejectRecovery() {
+        if (this.recoveryRejected) { return }
+        this.recoveryRejected = true
+        this.ready = false
+        this.recovery = null
+        clearTimeout(this.readTimer)
+        this.mqtt.forgetPublications(`${this.base}/inventory`, true)
+    }
+
+    beginRecovery() {
+        if (this.closed || !this.mqtt.isConnected()) { return }
+        this.resetRecoveryEpoch()
+        if (this.ready || this.recoveryRejected) { return }
+        clearTimeout(this.readTimer)
         this.mqtt.forgetPublications(`${this.base}/_recovery`, true)
         const recovery = {epoch: this.mqtt.connectionEpoch, token: randomUUID(), echo: false, ack: false}
         this.recovery = recovery
+        const current = () => !this.closed && this.recovery === recovery &&
+            recovery.epoch === this.mqtt.connectionEpoch && this.mqtt.isConnected()
         // A timeout never means an empty broker. Retry only the nonretained probe;
         // all journal/new-readable publication remains blocked until its barrier.
         this.readTimer = setTimeout(() => {
+            if (!current()) { return }
             this.diagnose('inventory-recovery-waiting: journal publication paused')
             this.beginRecovery()
         }, 10000)
         this.readTimer.unref?.()
         ;(async () => {
             await this.mqtt.subscribe(`${this.base}/inventory`, {qos: 1})
+            if (!current()) { return }
             await this.mqtt.subscribe(`${this.base}/_recovery`, {qos: 1})
-            if (this.closed || this.recovery !== recovery || recovery.epoch !== this.mqtt.connectionEpoch) { return }
+            if (!current()) { return }
             await this.mqtt.publish(`${this.base}/_recovery`, recovery.token,
                 {qos: 1, retain: false, payloadFormat: 'scalar'})
-            if (this.recovery === recovery && recovery.epoch === this.mqtt.connectionEpoch) {
+            if (current()) {
                 recovery.ack = true
                 this.finishRead()
             }
-        })().catch(error => this.diagnose(`inventory-recovery-failed: ${error.message}`))
+        })().catch(error => {
+            if (current()) { this.diagnose(`inventory-recovery-failed: ${error.message}`) }
+        })
     }
 
     readPrior(message) {
@@ -406,32 +425,32 @@ export default class NativePublisher {
             for (const point of prior.points.filter(point => point.kind === 'unsupported_overlap')) {
                 for (const ext of [0x71, 0x72]) { this.pointProfiles.set(`${ext}:${point.address}`, {address: point.address, ext}) }
             }
-            for (const address of [...unscoped, ...addresses.filter(address => !scoped.has(address))]) {
-                this.unscopedAddresses.add(address)
-            }
-            for (const address of addresses) {
+            const journalAddresses = new Set([...addresses, ...unscoped, ...scoped,
+                ...scalarPoints.map(profile => profile.address), ...readablePoints.map(profile => profile.address)])
+            for (const address of unscoped) { this.unscopedAddresses.add(address) }
+            for (const address of journalAddresses) {
                 this.remembered.add(address)
+                if (!scoped.has(address)) { this.unscopedAddresses.add(address) }
             }
             for (const profile of readablePoints) {
                 const safe = {address: profile.address, group: profile.group, outcome: profile.outcome, token: profile.token,
                     ...(profile.areaFolder ? {areaFolder: profile.areaFolder} : {})}
                 this.readablePoints.set(readableKey(safe), safe)
                 this.readableDurable.add(readableKey(safe))
-                this.remembered.add(safe.address)
             }
             this.invalidateStaleReadable()
             for (const profile of scalarPoints) {
                 const safe = { address: profile.address, group: profile.group }
                 this.scalarPoints.set(profileKey(safe), safe)
-                this.remembered.add(safe.address)
             }
             this.invalidateStaleScalars([...this.known.values()])
-            // A process restart has no current cyclic coverage. Do not leave a
-            // previous process's valid retained state attached to a partial scan.
-            for (const point of prior.points) {
-                if (!this.known.has(point.address)) {
-                    this.emit(`points/${addressHex(point.address)}/state`, {
-                        address: point.address, addressHex: addressHex(point.address), name: null,
+            // Incomplete scans and interrupted deletions can leave old JSON
+            // values at addresses known only through the journal.
+            for (const address of journalAddresses) {
+                if (!this.known.has(address)) {
+                    const hex = addressHex(address)
+                    this.emit(`points/${hex}/state`, {
+                        address, addressHex: hex, name: null,
                         nameStatus: 'unknown', kind: null, state: null, rawBit: null,
                         active: null, valid: false, generation: this.inventory?.generation ?? 0,
                     })
