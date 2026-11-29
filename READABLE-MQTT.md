@@ -168,3 +168,13 @@ event loop whose expiry callback has not run yet: an expired ON is replaced by
 UNKNOWN before replay, without duplicate writes or a GMS request. Existing selected
 tombstones for retired paths are preserved. Technical replay behavior and the
 hardware-verified F23 scheduler are unchanged.
+
+
+For consumers, the [F9 availability rule](REVIEW-FOLLOWUPS.md#f9-consumer-availability-and-iobroker-requirements)
+requires global LWT/broker connectivity AND individual native validity/generation.
+ioBroker needs a script/automation or equivalent rule to expose an effective value;
+browsable raw ON/OFF leaves alone are not a combined liveness guarantee. Zustand
+and Gesperrt retain independent validity. An abruptly stopped process cannot clear
+its retained leaves, and a retained native live document cannot substitute for LWT.
+Subsequent F3/F6/F7 changes keep readable paths/values stable while adding scoped
+absence proof, conflict masking and dirty-state work; unobserved paths remain protected.

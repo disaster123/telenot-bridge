@@ -154,3 +154,25 @@ AP12 did not relax F16. Subsequent [F3/F6 follow-ups](REVIEW-FOLLOWUPS.md) permi
 only explicitly proven-empty historical namespace/addresses after completed
 collection; unobserved/conflicting addresses remain protected. Broker retained deletion does not necessarily delete existing
 ioBroker objects or user automations: handle those manually after verification.
+
+
+## Subsequent PR #2 follow-up impact
+
+No newly required environment variables or static config. Existing MQTT leaf paths,
+German groups, control payloads and serial/TCP selection remain. Broker ACLs must
+allow exact inventory and internal `native/_recovery` subscriptions/publications;
+new journal/readable publication fails closed until the ordering barrier completes.
+See [broker guarantees/limits](REVIEW-FOLLOWUPS.md), including verification required
+for other broker implementations. Do not manually clear inventory to bypass a
+recovery diagnostic. Optional validated namespace-history fields extend schema 1;
+old journals are accepted conservatively. Individually proven-empty historical
+namespaces can now retire after collection; unobserved/conflicting addresses cannot.
+Failed acquisition may make two bounded recovery collections, without repeating
+successful scans merely because global coverage is partial or names timed out.
+
+Consumers must reject stale/unknown effective state using global availability,
+MQTT connectivity and native validity/generation. ioBroker requires corresponding
+consumer script/automation; see the F9 pseudocode. A raw retained ON/OFF or valid=true
+is last-reported data and does not clear itself on abrupt bridge exit. Nonretained
+command publication is required; retained subscription/reconnect command deliveries
+are rejected without changing the supported command set.

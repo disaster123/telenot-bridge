@@ -1,7 +1,8 @@
 # complex400 deployment and hardware checklist
 
 The implementation agent has not run hardware tests. The user reports a complete
-F23 run with 147 valid points, maximum regular-block gap 22.505 s, and working
+F23 run with 147 valid points (65 inputs / 82 outputs), 119 known / 24 blank /
+4 timeout names, a 19m19s scan, maximum regular-block gap 22.505 s, and working
 recovery/state tests. Prior scans established this installation's returned occupancy
 ranges and known/blank/timeout name outcomes; they do not prove universal scan bounds
 or authoritative deletion. AP13's actual ioBroker appearance and the AP12 cutover
@@ -148,3 +149,51 @@ results, plus the tested commit. Hardware duration, firmware differences, actual
 Docker device permissions and consumer behavior cannot be established by synthetic
 unit tests. Manual scoped old retained cleanup is separate and optional; AP12 never
 bulk-clears old sensor or HA subtrees.
+
+
+## Pending PR #2 F1–F9 retest
+
+The counts/timing above are the user-reported pre-follow-up baseline, not agent
+verification of this code. Do not hardcode returned 0000–021F / 0500–06DF ranges
+as universal extents. Keep the existing environment; no new flags/variables.
+
+- [ ] On the actual MQTT broker/ACLs, verify inventory recovery before any new
+  journal/readable publication, including a delayed subscription and MQTT outage.
+  Mosquitto 2.0.21 was software-tested locally; other brokers/plugins need the
+  documented retained-before-probe delivery ordering verified. A missing/denied
+  barrier or malformed journal must pause visibly instead of overwriting it.
+- [ ] Verify current scalar/JSON/readable states and general alarm recover after a
+  transient broker write failure/reconnect. No stale callback, deleted path or old
+  generation may reappear. Journal/rename cleanup must survive interruption.
+- [ ] Retained command replays on subscription/reconnect must not actuate the panel.
+  Use a synthetic broker/test harness for mutating rejection tests; do not create
+  a retained DISARM/ARM command on production hardware. Confirm normal nonretained
+  night/reset/control payloads through the existing operator procedure.
+- [ ] Unknown/malformed/unsupported-only input must not keep the panel online;
+  real polls/ACKs still renew semantic link availability but not state freshness.
+  Corrupt/unsupported traffic injection remains a synthetic regression unless an
+  appropriate isolated transport is available; do not disrupt a live panel.
+- [ ] If supported occupancy actually changes, verify only an explicitly empty old
+  namespace retires after collection, with journal-first zero-byte cleanup. No
+  unobserved address or current JSON counterpart may be cleared. Conflicts must
+  remain present but invalid with untrusted names cleared until fresh coherent
+  recovery. Split coverage and independent bypass validity remain correct.
+- [ ] Missing/conflicted occupancy gets at most two recovery collections (30/60 s
+  backoff, at most three attempts each); safe cyclic-refresh/control gating must
+  hold. Four stable name timeouts or partial global coverage must not repeat scans.
+- [ ] At steady state, unchanged polls/status stay quiet and retain real expiry/
+  recovery behavior. No actual CPU/scan-time improvement is claimed from unit tests.
+- [ ] Verify the ioBroker consumer rule combining global LWT, adapter connection,
+  point validity and generation. Abrupt bridge exit leaves raw retained values;
+  effective consumer state must become UNKNOWN after availability loss, including
+  independent Zustand/Gesperrt behavior. Account for broker failure-detection delay.
+
+Additional concise recovery/retry diagnostics (review before sharing):
+
+```sh
+rg 'Native discovery: (occupancy-recovery|inventory-recovery|retained-inventory|retained-cleanup)|Rejected retained MQTT command delivery|MQTT retained retry failed' src/logs/combined.log
+docker compose logs --no-color telenot | rg 'Native discovery: (occupancy-recovery|inventory-recovery|retained-inventory|retained-cleanup)|Rejected retained MQTT command delivery|MQTT retained retry failed'
+```
+
+Continue using the existing count/age/coverage grep above. Never share inventory,
+nonce traffic, private readable names, state dumps or complete debug logs.

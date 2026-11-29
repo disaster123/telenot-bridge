@@ -97,9 +97,13 @@ messages no longer override it; no static alarm mapping or multi-area guess rema
 Publishing to the base publish topic still requests the current general alarm state.
 
 Global `<publishTopic>/status` is retained `online`/`offline` with an offline LWT.
-Only validated panel traffic makes it online; a broker connection alone does not.
+Only supported semantic panel communication makes it online; framing/checksum
+success or unknown/unsupported-only records do not. A broker connection alone does not.
 `PANEL_TRAFFIC_TIMEOUT_MS` defaults to 60000 and also bounds per-address freshness.
-Global availability cannot replace per-point validity. After an abrupt bridge/network
+Global availability cannot replace per-point validity. ioBroker consumers need a
+script/automation combining MQTT connection, global LWT availability, individual
+validity and native generation; raw browsable leaves do not implement that rule.
+See [F9 consumer pseudocode and limits](REVIEW-FOLLOWUPS.md#f9-consumer-availability-and-iobroker-requirements). After an abrupt bridge/network
 loss, consumers must honor availability and their own broker connectivity before
 using retained values. MQTT reconnect does not start a GMS scan. Graceful shutdown
 publishes offline and closes the serial/TCP handle and timers.
@@ -129,3 +133,12 @@ MQTT command publishers must use **nonretained** publications. Retained deliveri
 with `retain=false`; the bridge cannot detect that publisher-side misuse. Remove
 any old retained command manually using your reviewed exact command topic, and
 configure command publishers never to retain commands.
+
+
+PR #2 [F1–F9 implementation/verification notes](REVIEW-FOLLOWUPS.md) describe the
+retained-journal recovery barrier, broker ordering requirement/ACLs, connected retry,
+per-address absence proof, conflict quarantine, bounded acquisition recovery and
+cached state work. No new environment variables. Retained journals add optional
+namespace history; unobserved addresses remain protected. The internal nonretained
+`native/_recovery` nonce is not a state topic or control action. Alternative broker
+ordering and new hardware behavior remain verification items; the PR stays open.

@@ -70,7 +70,11 @@ retained publications retry the **current** desired value while still connected,
 with 1/2/4/8/16/30-second capped backoff and one shared timer, not one per point.
 Exact cancellation/reset/epoch changes discard obsolete retries. Journal/cleanup
 failures also retry from the latest journal/source with capped backoff; no old
-transaction is blindly replayed. Shutdown cancels timers and pending callbacks.
+transaction is blindly replayed. Transaction journal writes and tombstones stay
+out of generic retries and reconnect replay. After recovery, the current journal
+is written even if its contents are unchanged, since the broker may be fresh.
+Shutdown cancels timers and pending callbacks. A packet already accepted by the
+broker cannot be recalled; the acknowledged journal preserves recovery knowledge.
 
 Validation includes delayed subscription/retained delivery, empty broker, stale
 probe epochs, malformed/late journals, unchanged failed-state retry, reset/close
@@ -182,3 +186,59 @@ publications. Additional tests cover dirty bypass propagation, independent expir
 same-bit recovery and delayed-expiry reconnect. All TCP/serial adaptive cadence,
 queue/generation, retention and diagnostics regressions remain. These are software
 work-count tests, not claimed hardware throughput or scan-time improvements.
+
+## F9: consumer availability and ioBroker requirements
+
+All retained point/scalar/readable values are last-reported values. An abrupt
+process kill, host outage or severed connection cannot run expiry/invalidation code
+inside the stopped bridge. Retained leaves can therefore stay ON/OFF/valid=true;
+the broker's existing global `<publishTopic>/status` offline LWT is the availability
+signal. It is not instantaneous: it takes effect when the broker detects the lost
+session. `native/status.live` and an individual retained valid field alone are not
+proof that a process is currently alive. Consumers must also honor their own MQTT
+connection state. No new will topic, heartbeat service or polling is introduced.
+
+For the technical JSON contract, a consumer rule can use the following **pseudocode**
+(the objects are decoded bridge payloads, not assumed ioBroker object IDs):
+
+```js
+function effectivePoint(point, nativeStatus, globalStatus, mqttConnected) {
+    const usable = mqttConnected && globalStatus === 'online' &&
+        nativeStatus?.live === true && point?.valid === true &&
+        point.generation === nativeStatus.generation
+    return usable && ['ON', 'OFF'].includes(point.state) ? point.state : 'UNKNOWN'
+}
+```
+
+Do not wait for global `stateSync` merely to consume an individually valid point;
+that flag describes synchronization of the whole discovered inventory. General
+alarm empty/absent state is unknown, never disarmed. Name known/blank/timeout/error
+is independent of current state validity. A literal panel name UNKNOWN is identified
+through name status, not confused with state uncertainty.
+
+ioBroker's browsable MQTT tree does not by itself implement this combined consumer
+rule. Configure an ioBroker script/automation (or equivalent consumer logic) that
+recomputes a separate effective value when broker connection, global availability,
+point validity/value or native generation changes. Initialize effective values as
+UNKNOWN on consumer startup/disconnect. For technical scalar fields, use their
+independent `valid` / `disabled_valid` (parse strings explicitly if the adapter has
+not converted them) plus the corresponding JSON/native generation where needed.
+For readable Zustand use the corresponding point validity; for readable Gesperrt
+use the independently paired bypass/disabled validity, not the parent state's
+validity. Readable UNKNOWN always stays UNKNOWN. Stable `__XXXX` addresses and
+technical inventory identify points; do not merge display-name duplicates or guess
+area identity. Use the actual adapter IDs observed locally; this is not a drop-in
+script with invented MQTT instance IDs.
+
+Keep the raw MQTT projection read-only. Write computed consumer states locally,
+not back into the bridge-owned native subtree or control topics. Retained replay
+on a consumer reconnect is still last-reported information; it is not a new panel
+observation or event history. LWT/broker failure-detection delays remain an inherent
+limit. AP13 actual appearance and this consumer automation need local verification.
+
+## F1–F9 validation
+
+All 274 Jest tests across 32 suites passed, including TCP and serial adaptive
+name-burst tests. `npm run lint` and `git diff --check` passed. The resumed run
+used automated tests and did not rerun the earlier Mosquitto smoke or use a panel
+or ioBroker installation.

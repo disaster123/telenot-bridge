@@ -76,7 +76,7 @@ comes from the matching 0x0C response and remains nullable.
 
 All accepted cyclic blocks are tracked from the first frame, independently of
 scan progress. Newly occupied points immediately use the latest observed value,
-even before their name is known. Missing/expired coverage yields `state: null`,
+even before their name is known. Missing/expired or conflicting occupancy coverage yields `state: null`,
 `rawBit: null`, `active: null`, `valid: false`. Each address has its own coverage
 deadline and generation. One address's traffic cannot keep another address fresh.
 The configured `PANEL_TRAFFIC_TIMEOUT_MS` (default 60000) also bounds
@@ -119,7 +119,10 @@ space. MQTT publications never hold the panel response path. Panel restart,
 transport disconnect and liveness timeout invalidate scan/state generations,
 replace old state with invalid/null payloads and start a fresh scan when traffic
 resumes. There is a four-second quiet window after invalidation. Successful scans
-are not periodically repeated.
+are not periodically repeated. Genuinely missing/conflicted occupancy can receive
+two bounded event-driven recovery collections after 30/60-second backoff; coherent
+partial global coverage and stable text timeouts do not trigger recovery. See
+[F5 limits and safe status pause](REVIEW-FOLLOWUPS.md).
 
 ## Retained cleanup and coverage limits
 
@@ -537,3 +540,19 @@ cleanup metadata. Name changes at a confirmed same address/group use a journaled
 rename transaction; disappearance still requires the existing authoritative
 occupancy proof. F23 scheduling is unchanged by AP12; static management and HA
 autodiscovery have now been removed under explicit user approval.
+
+
+## PR #2 follow-ups
+
+[F1–F9 implementation notes](REVIEW-FOLLOWUPS.md) supersede historical assumptions
+about startup timeout, global-only deletion and per-frame full snapshot work.
+Existing technical/readable leaf contracts remain. Inventory gains optional
+`pointProfiles` / `unscopedAddresses` cleanup metadata; contradictory points carry
+additive `occupancyConflict: true` and invalid/null state with untrusted names cleared.
+No new required environment variables. The nonretained internal `_recovery` probe
+requires native-subtree subscribe/publish ACLs and verified broker ordering; no
+retained inventory is overwritten on timeout/denial. Connected retained publication
+and journal failures retry current desired state with capped backoff and epoch guards.
+Consumers, including ioBroker, must combine global LWT availability and their broker
+connection with native validity/generation; see the F9 pseudocode. Abrupt process
+exit cannot self-clear retained values, and broker failure detection is not instant.

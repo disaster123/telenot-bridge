@@ -3,7 +3,8 @@
 This is the implementation agent's **self-review**, not an independent senior
 review. The user will arrange a fresh separate review after implementation. No
 PR or merge is requested/performed. Starting point: `b735f2e` on
-`feature/native-discovery`.
+`feature/native-discovery`. This is the historical AP12 validation snapshot;
+subsequent PR #2 work and current results are in [F1–F9 follow-ups](REVIEW-FOLLOWUPS.md).
 
 ## Checked invariants
 
