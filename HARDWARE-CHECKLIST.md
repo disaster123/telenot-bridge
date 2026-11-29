@@ -221,3 +221,46 @@ LOGLEVEL=debug NATIVE_DISCOVERY=true USE_JSON_PAYLOAD=true npm start 2>&1 | rg -
 These adaptive scheduler hardware checks remain pending. Share filtered count/age
 headers only, not raw captures, names, states or a full inventory. Do not infer an
 actual scan duration from the synthetic tests or remove static management (AP12).
+
+
+## Pending F25 logging checks and final filtered commands
+
+- [ ] After completion, return to `LOGLEVEL=info` and confirm normal regular traffic
+  does not generate periodic `Native traffic:` info messages. Enable debug briefly
+  to inspect those same cadence counts when needed.
+- [ ] During a genuine missing-coverage event, confirm a single aggregate
+  `Native freshness: event=stale` warning, not one warning per address. Startup
+  unknowns must not warn as though observed fresh values expired.
+- [ ] Restore regular blocks. Partial coverage must not log full recovery; a fully
+  fresh current inventory should produce one info `event=recovered` line. Rapid
+  repeated/staggered losses must not flood warnings. Intentional shutdown should
+  remain quiet while preserving existing state invalidation.
+- [ ] Repeat name-scan, control, MQTT reconnect and panel/transport restart tests
+  with the adaptive gate. Check the gate never exceeds three sends without real
+  refresh, enforces the age budget, and stays visibly/safely paused if status never
+  returns. Do not increase freshness or remove the gate to claim a fast scan.
+
+Using the existing deployment and connection configuration, the final Node command
+for one pending hardware retest is:
+
+```sh
+LOGLEVEL=debug NATIVE_DISCOVERY=true USE_JSON_PAYLOAD=true npm start 2>&1 | rg --line-buffered 'Native (gate:|freshness:|traffic:|coverage block:|scan:|scan invalidated:|discovery: (unattributed-panel-error|panel-error|nak))|Unknown native record:|Invalid native records:'
+```
+
+For an existing file log:
+
+```sh
+rg 'Native (gate:|freshness:|traffic:|coverage block:|scan:|scan invalidated:|discovery: (unattributed-panel-error|panel-error|nak))|Unknown native record:|Invalid native records:' src/logs/combined.log
+```
+
+For the sample Compose service after its environment has been set to debug:
+
+```sh
+docker compose logs --no-color telenot | rg 'Native (gate:|freshness:|traffic:|coverage block:|scan:|scan invalidated:|discovery: (unattributed-panel-error|panel-error|nak))|Unknown native record:|Invalid native records:'
+```
+
+Share only reviewed filtered count/age/error headers and anonymized pass/fail/pending
+results. Recheck the existing aggregate MQTT diagnostics and chosen point values
+locally in ioBroker; do not share or commit private names, states or raw captures.
+Actual panel performance and scan duration remain pending, and static management
+remains enabled (no AP12 removal).

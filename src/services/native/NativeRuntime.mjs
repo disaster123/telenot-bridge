@@ -16,6 +16,10 @@ export default class NativeRuntime {
         this.liveTimer = null
         this.diagnostics = new Set()
         this.progressKey = null
+        this.lastFresh = new Set()
+        this.freshnessAffected = new Set()
+        this.freshnessWarned = false
+        this.lastFreshnessWarningAt = -Infinity
         this.resetTraffic()
         const diagnose = message => {
             // A fixed diagnostic vocabulary is logged once per generation.
@@ -44,7 +48,7 @@ export default class NativeRuntime {
             const level = event.event === 'waiting' ? 'warn' : event.event === 'refreshed' ? 'debug' : 'info'
             const input = event.inputs
             const output = event.outputs
-            service.logger[level](`Native gate: generation=${this.store.generation} event=${event.event} reason=${event.reason ?? 'regular'} batch=${event.batch} bursts=${event.bursts} refreshes=${event.refreshes} input_required=${input.required} input_after=${input.after} output_required=${output.required} output_after=${output.after} missing=${event.missing} oldest_ms=${event.oldestMs} budget_ms=${event.ageBudgetMs} wait_ms=${event.waitMs}`)
+            service.logger[level](`Native gate: generation=${this.store.generation} event=${event.event} reason=${event.reason ?? 'regular'} batch=${event.batch} bursts=${event.bursts} refreshes=${event.refreshes} input_required=${input.required} input_after=${input.after} output_required=${output.required} output_after=${output.after} missing=${event.missing} oldest_ms=${event.missing ? 'unknown' : event.oldestMs} budget_ms=${event.ageBudgetMs} wait_ms=${event.waitMs}`)
         }})
         this.coordinator = new TransmitCoordinator(service.socketManager, {diagnose,
             allowDiscovery: (discovery, now) => this.nameGate.allow(discovery, now),
@@ -94,6 +98,7 @@ export default class NativeRuntime {
             this.updateTimer = null
             if (!this.closed) {
                 this.nameGate.observe(this.discovery)
+                this.monitorFreshness()
                 this.publisher.snapshot(this.discovery, this.store, this.live)
                 this.publishAlarm()
                 this.logProgress()
@@ -117,6 +122,11 @@ export default class NativeRuntime {
             return
         }
         const now = Date.now()
+        const completed = this.discovery.phase === 'complete'
+        if (completed) {
+            clearTimeout(this.trafficTimer)
+            this.trafficTimer = null
+        }
         const points = [...this.discovery.points.values()]
         const valid = points.filter(point => point.kind !== 'unsupported_overlap' &&
             this.store.get(point.address, point.ext === 0x71 ? 1 : 2).valid).length
@@ -126,8 +136,8 @@ export default class NativeRuntime {
             return
         }
         if (!force && now - this.lastTrafficAt < 30000) {
-            if (!this.trafficTimer) {
-                // One trailing diagnostic timer, never a wire polling timer.
+            if (!completed && !this.trafficTimer) {
+                // Active discovery alone needs a trailing diagnostic timer.
                 this.trafficTimer = setTimeout(() => {
                     this.trafficTimer = null
                     this.logTraffic(true)
@@ -141,7 +151,45 @@ export default class NativeRuntime {
         this.lastTrafficAt = now
         this.lastTrafficSignature = signature
         const age = series => series.lastAt === null ? 'unknown' : now - series.lastAt
-        this.service.logger.info(`Native traffic: generation=${this.store.generation} phase=${this.discovery.phase} input_blocks=${inputs.blocks} output_blocks=${outputs.blocks} input_age_ms=${age(inputs)} output_age_ms=${age(outputs)} input_gap_ms=${inputs.gapMs ?? 'unknown'} output_gap_ms=${outputs.gapMs ?? 'unknown'} max_input_gap_ms=${inputs.maxGapMs} max_output_gap_ms=${outputs.maxGapMs} ack_polls=${ackPolls} query_polls=${queryPolls} valid=${valid} points=${points.length}`)
+        this.service.logger[completed ? 'debug' : 'info'](`Native traffic: generation=${this.store.generation} phase=${this.discovery.phase} input_blocks=${inputs.blocks} output_blocks=${outputs.blocks} input_age_ms=${age(inputs)} output_age_ms=${age(outputs)} input_gap_ms=${inputs.gapMs ?? 'unknown'} output_gap_ms=${outputs.gapMs ?? 'unknown'} max_input_gap_ms=${inputs.maxGapMs} max_output_gap_ms=${outputs.maxGapMs} ack_polls=${ackPolls} query_polls=${queryPolls} valid=${valid} points=${points.length}`)
+    }
+
+    warnFreshness(reason, valid, total) {
+        if (!this.freshnessAffected.size || this.freshnessWarned || Date.now() - this.lastFreshnessWarningAt < 30000) {
+            return
+        }
+        this.freshnessWarned = true
+        this.lastFreshnessWarningAt = Date.now()
+        this.service.logger.warn(`Native freshness: generation=${this.store.generation} event=stale reason=${reason} affected=${this.freshnessAffected.size} invalid=${total - valid} valid=${valid} points=${total}`)
+    }
+
+    monitorFreshness() {
+        const points = [...this.discovery.points.values()]
+        const present = new Set(points.map(point => point.address))
+        const fresh = new Set(points.filter(point => point.kind !== 'unsupported_overlap' &&
+            this.store.get(point.address, point.ext === 0x71 ? 1 : 2).valid).map(point => point.address))
+        for (const address of this.lastFresh) {
+            if (present.has(address) && !fresh.has(address)) {
+                this.freshnessAffected.add(address)
+            }
+        }
+        this.lastFresh = fresh
+        if (!this.freshnessAffected.size) {
+            return
+        }
+        if (points.length && fresh.size === points.length && this.discovery.phase !== 'occupancy') {
+            // Report recovery once for the current known inventory, not per point.
+            // During a rescan, wait until occupancy collection has ended first.
+            if (this.freshnessWarned) {
+                this.service.logger.info(`Native freshness: generation=${this.store.generation} event=recovered scope=current-inventory affected=${this.freshnessAffected.size} valid=${fresh.size} points=${points.length}`)
+            }
+            this.freshnessAffected.clear()
+            this.freshnessWarned = false
+        } else {
+            // Event-driven only. Suppressed rapid repeat episodes can become
+            // visible after the rate limit on later traffic, without a log timer.
+            this.warnFreshness('coverage-unavailable', fresh.size, points.length)
+        }
     }
 
     logProgress() {
@@ -184,6 +232,13 @@ export default class NativeRuntime {
         if (this.closed || this.invalidated) {
             return
         }
+        if (reason !== 'shutdown') {
+            for (const address of this.lastFresh) {
+                this.freshnessAffected.add(address)
+            }
+            this.warnFreshness(reason, 0, this.discovery.points.size)
+        }
+        this.lastFresh.clear()
         this.invalidated = true
         this.live = false
         clearTimeout(this.liveTimer)

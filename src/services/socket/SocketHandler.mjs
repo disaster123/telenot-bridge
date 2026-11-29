@@ -453,14 +453,14 @@ class SocketHandler {
     close() {
         this.closed = true
         this.publications.stop()
-        this.resetConnection()
+        this.resetConnection('shutdown')
     }
 
-    resetConnection() {
+    resetConnection(reason = 'transport-reset') {
         this.generation++
         this.decoder.reset()
         this.frames.length = 0
-        this.telenot.native?.invalidate('transport-reset')
+        this.telenot.native?.invalidate(reason)
         this.telenot.mqttHandler.markPanelUnavailable?.()
     }
 

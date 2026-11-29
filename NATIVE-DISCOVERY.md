@@ -382,8 +382,9 @@ no-additional-retry semantics. No status query, extra wire timer, longer freshne
 timeout, occupancy-derived state or stale-valid override is introduced. The panel
 must actually return fresh cyclic blocks; a missing stream still expires safely.
 
-`Native traffic:` is a count-only info diagnostic, at most once per 30 seconds per
-generation, including a single trailing update for changes inside the interval.
+`Native traffic:` is a count-only diagnostic, at most once per 30 seconds per
+generation. It is info during acquisition, including a single trailing update,
+and debug after completion with no trailing summary timer (see F25 below).
 It reports input/output accepted regular-block counts, last ages, most recent and
 maximum gaps, selected ACK/query poll counts, and valid/total point counts. It has
 no names, addresses or bit values. Generation changes reset these counters. The
@@ -501,3 +502,36 @@ Compared with the prior ineffective alternation, pauses may increase nominal sca
 time but prevent name traffic from starving regular state. No actual duration or
 hardware success is claimed. The independent F16 deletion gate and separate
 reporting/bypass naming remain unchanged.
+
+
+## F25 quiet completed operation and freshness incidents
+
+Once discovery is complete, ordinary `Native traffic:` summaries use `debug`, not
+`info`. The completed path cancels any discovery-time trailing summary timer and
+does not create another one. Debug cadence remains rate limited and event driven.
+High-level scan/gate progress, real errors and invalidation reasons remain visible;
+this does not suppress protocol or MQTT failures.
+
+`Native freshness:` reports a real observed fresh-to-unavailable transition as one
+aggregate warning per outage episode, never one warning per point. `affected` is
+an episode count of previously fresh addresses; `invalid`, `valid` and `points`
+are current inventory counts. Initially unknown/unobserved values do not create an
+outage warning. Additional staggered expiry in the same episode does not flood the
+log. Rapid separate episodes are rate limited to at most one new warning per
+30 seconds, with prolonged unreported loss checked on subsequent events, not by a
+new logging timer.
+
+When the current known inventory is fully fresh again, one info line reports
+`event=recovered scope=current-inventory`; partial recovery is not reported as full
+recovery. Across panel/transport invalidation, recovery waits until occupancy
+collection has ended. This describes the current known inventory, not proof that
+unreturned points from an older partial scan disappeared. Intentional shutdown
+still invalidates state but does not generate a false outage warning. All state
+validity remains governed by the original per-address timestamps and generation;
+these logging changes add no MQTT field or topic and never prolong validity.
+
+At normal `LOGLEVEL=info`, expect scan/gate transitions, actual outage warnings and
+one recovery message, not perpetual completed traffic summaries. Enable debug only
+when investigating regular-block timing, and extract the sanitized `gate:`,
+`freshness:` and `traffic:` lines along with phase/coverage/error counts. No
+hardware verification of this follow-up is claimed.
