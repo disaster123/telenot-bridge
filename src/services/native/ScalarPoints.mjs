@@ -53,6 +53,14 @@ export function scalarFields(profile) {
     return fields
 }
 
+export function reportingAreaBypass(point, points) {
+    if (!point || point.occupancyConflict || scalarProfile(point)?.group !== 'reporting_areas') {
+        return null
+    }
+    const bypass = points.get(point.address + 0x80)
+    return bypass && !bypass.occupancyConflict && scalarProfile(bypass)?.group === 'reporting_area_bypasses' ? bypass : null
+}
+
 export function scalarValues(point, value, points, store) {
     const profile = scalarProfile(point)
     if (!profile) {
@@ -64,9 +72,8 @@ export function scalarValues(point, value, points, store) {
         result.area = '1'
         result.status_label = LABELS.get(point.address) ?? 'UNKNOWN'
     } else if (profile.group === 'reporting_areas') {
-        const bypass = points.get(point.address + 0x80)
-        const confirmed = !point.occupancyConflict && bypass && !bypass.occupancyConflict && scalarProfile(bypass)?.group === 'reporting_area_bypasses'
-        const disabled = confirmed ? store.get(bypass.address, 2) : null
+        const bypass = reportingAreaBypass(point, points)
+        const disabled = bypass ? store.get(bypass.address, 2) : null
         result.disabled = disabled?.valid ? disabled.state : 'UNKNOWN'
         result.disabled_valid = String(disabled?.valid === true)
     }

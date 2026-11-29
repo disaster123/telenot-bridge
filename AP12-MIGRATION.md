@@ -176,3 +176,8 @@ consumer script/automation; see the F9 pseudocode. A raw retained ON/OFF or vali
 is last-reported data and does not clear itself on abrupt bridge exit. Nonretained
 command publication is required; retained subscription/reconnect command deliveries
 are rejected without changing the supported command set.
+
+The subsequent [readable bypass migration](READABLE-MQTT.md#retained-lifecycle-renames-and-availability)
+may retire exact journaled standalone bypass leaves whose protocol pairs already
+have a readable `Gesperrt` projection. Update consumer references to the paired
+leaf where applicable. ioBroker may retain empty objects after broker cleanup.

@@ -1,7 +1,7 @@
 import {randomUUID, createHash} from 'node:crypto'
 import { addressHex } from './Protocol.mjs'
 import { MAX_READABLE_POINTS, readableProfile, validReadableProfile, readableKey, readableSuffixes, readableValues } from './ReadablePoints.mjs'
-import { scalarProfile, validScalarProfile, profileKey, scalarPrefix, scalarFields, scalarValues } from './ScalarPoints.mjs'
+import { scalarProfile, validScalarProfile, profileKey, scalarPrefix, scalarFields, scalarValues, reportingAreaBypass } from './ScalarPoints.mjs'
 
 export default class NativePublisher {
     constructor(mqtt, publishTopic, { diagnose = () => {} } = {}) {
@@ -29,6 +29,7 @@ export default class NativePublisher {
         this.unscopedAddresses = new Set()
         this.readablePoints = new Map()
         this.readableDurable = new Set()
+        this.readableDesired = new Map()
         this.readableSource = null
         this.cleanupRequested = false
         this.preparingReplay = false
@@ -128,19 +129,33 @@ export default class NativePublisher {
     }
 
     planReadable() {
-        if (!this.ready) {
-            return // Preserve prior cleanup knowledge before allocating new paths.
-        }
+        this.readableDesired.clear()
+        // The reporting area's lower address puts it into the journal before its bypass.
         for (const point of this.known.values()) {
-            const profile = readableProfile(point)
-            if (profile && !this.readablePoints.has(readableKey(profile))) {
+            const profile = this.readableTarget(point, this.known)
+            if (!profile || profile.address !== point.address) { continue }
+            const key = readableKey(profile)
+            if (this.ready && !this.readablePoints.has(key)) {
                 if (this.readablePoints.size >= MAX_READABLE_POINTS) {
                     this.diagnose('readable-journal-limit')
                     continue // Never publish a path that cannot be journaled.
                 }
-                this.readablePoints.set(readableKey(profile), profile)
+                this.readablePoints.set(key, profile)
+            }
+            this.readableDesired.set(point.address, profile)
+        }
+    }
+
+    readableTarget(point, points) {
+        if (point?.kind === 'detection_area_bypass' && this.discovery?.occupancy.closed &&
+            this.discovery.phase !== 'occupancy') {
+            const area = points.get(point.address - 0x80)
+            if (reportingAreaBypass(area, points) === point) {
+                const parent = readableProfile(area)
+                if (parent && this.readablePoints.has(readableKey(parent))) { return parent }
             }
         }
+        return readableProfile(point ?? {})
     }
 
     invalidateReadable(profile) {
@@ -157,7 +172,7 @@ export default class NativePublisher {
     }
 
     invalidateStaleReadable() {
-        const desired = new Set([...this.known.values()].map(readableProfile).filter(Boolean).map(readableKey))
+        const desired = new Set([...this.readableDesired.values()].map(readableKey))
         for (const [key, profile] of this.readablePoints) {
             if (!desired.has(key)) {
                 this.invalidateReadable(profile)
@@ -171,7 +186,7 @@ export default class NativePublisher {
             return
         }
         for (const point of (addresses ? [...addresses].map(address => this.known.get(address)).filter(Boolean) : this.known.values())) {
-            const profile = readableProfile(point)
+            const profile = this.readableDesired.get(point.address)
             if (!profile || !this.readablePoints.has(readableKey(profile)) || !this.readableDurable.has(readableKey(profile))) {
                 continue
             }
@@ -480,13 +495,15 @@ export default class NativePublisher {
         const removed = (inventory?.cleanupAddresses ?? []).filter(address => this.jsonAbsenceProof(address))
         const replacements = new Map()
         const retired = (inventory?.readablePoints ?? []).filter(profile => {
-            const replacement = readableProfile(points.get(profile.address) ?? {})
+            const replacement = this.readableTarget(points.get(profile.address), points)
             if (replacement && readableKey(replacement) === readableKey(profile)) {
                 return false
             }
-            // A confirmed final name at the same protocol address/group is a
-            // rename, not absence proof. Missing/changed namespaces stay guarded.
-            if (replacement && replacement.group === profile.group && this.readablePoints.has(readableKey(replacement))) {
+            // A same-point rename or confirmed readable bypass replacement
+            // retires a path while the original point is still occupied.
+            if (replacement && (replacement.group === profile.group ||
+                profile.group === 'reporting_area_bypasses' && replacement.group === 'reporting_areas') &&
+                this.readablePoints.has(readableKey(replacement))) {
                 replacements.set(readableKey(profile), replacement)
                 return true
             }
@@ -508,10 +525,15 @@ export default class NativePublisher {
             (!needsAbsence || proof?.closed && this.discovery?.phase !== 'occupancy') && this.inventory?.valid &&
             epoch === this.mqtt.connectionEpoch && this.mqtt.isConnected() &&
             this.readableSource?.store.generation === inventory.generation && !this.readableSource.store.closed
-        const replacementCurrent = profile => {
-            const actual = readableProfile(this.known.get(profile.address) ?? {})
-            return actual && readableKey(actual) === readableKey(profile)
+        const replacementCurrent = (obsolete, expected) => {
+            const livePoints = this.discovery.points
+            const actual = this.readableTarget(livePoints.get(obsolete.address), livePoints)
+            return actual && readableKey(actual) === readableKey(expected)
         }
+        const replacementsCurrent = () => retired.every(profile => {
+            const expected = replacements.get(readableKey(profile))
+            return !expected || replacementCurrent(profile, expected)
+        })
         const jsonAddresses = new Map(removed.map(address => [`points/${addressHex(address)}/state`, address]))
         const technical = [...jsonAddresses.keys()]
         for (const profile of stale) {
@@ -519,7 +541,7 @@ export default class NativePublisher {
         }
         const readable = retired.flatMap(readableSuffixes)
         const replacementBySuffix = new Map(retired.flatMap(profile =>
-            readableSuffixes(profile).map(suffix => [suffix, replacements.get(readableKey(profile))])))
+            readableSuffixes(profile).map(suffix => [suffix, profile])))
         const readableSet = new Set(readable)
         const retiredKeys = new Set(retired.map(readableKey))
         const removedAddresses = new Set(removed)
@@ -544,7 +566,7 @@ export default class NativePublisher {
             const uniqueReplacements = new Map([...replacements.values()].map(profile => [readableKey(profile), profile]))
             for (const profile of uniqueReplacements.values()) {
                 for (const suffix of readableSuffixes(profile)) {
-                    if (!current() || !replacementCurrent(profile)) {
+                    if (!current() || !replacementCurrent(profile, profile)) {
                         return
                     }
                     await this.mqtt.publish(`${this.base}/${suffix}`, this.last.get(`${this.base}/${suffix}`) ?? 'UNKNOWN',
@@ -552,12 +574,13 @@ export default class NativePublisher {
                 }
             }
             for (const suffix of [...technical, ...readable]) {
-                const replacement = replacementBySuffix.get(suffix)
+                const obsolete = replacementBySuffix.get(suffix)
+                const replacement = obsolete && replacements.get(readableKey(obsolete))
                 // Recheck live collection state even before a coalesced snapshot
                 // observes a new scan/revision. Never tombstone a current JSON point.
                 const address = jsonAddresses.get(suffix)
                 if (address !== undefined && !this.jsonAbsenceProof(address)) { return }
-                if (!current() || replacement && !replacementCurrent(replacement)) {
+                if (!current() || replacement && !replacementCurrent(obsolete, replacement)) {
                     return
                 }
                 if (readableSet.has(suffix)) {
@@ -567,7 +590,7 @@ export default class NativePublisher {
                 }
                 await this.mqtt.publish(`${this.base}/${suffix}`, Buffer.alloc(0), {qos: 1, retain: true}, {retry: false})
             }
-            if (!current() || ![...replacements.values()].every(replacementCurrent)) {
+            if (!current() || !replacementsCurrent()) {
                 return
             }
             const final = { ...inventory, cleanupAddresses: inventory.cleanupAddresses.filter(address => !removedAddresses.has(address)),
@@ -577,7 +600,7 @@ export default class NativePublisher {
                 unscopedAddresses: inventory.unscopedAddresses.filter(address => !removedAddresses.has(address)) }
             const finalText = JSON.stringify(final)
             await this.mqtt.publish(`${this.base}/inventory`, finalText, {qos: 1, retain: true}, {retry: false})
-            if (current() && [...replacements.values()].every(replacementCurrent)) {
+            if (current() && replacementsCurrent()) {
                 for (const address of removed) {
                     this.remembered.delete(address)
                     this.unscopedAddresses.delete(address)

@@ -83,10 +83,11 @@ describe('AP13 readable source projection', () => {
         expect(writes.some(w => w.topic.includes('/Unbenannt/') && w.topic.endsWith('__0007'))).toBe(false)
     })
     it('uses the same independently valid reporting/bypass source and only verified area-1 status labels', async () => {
-        const {s, add, status, snapshot, latest, writes} = setup()
+        const {d, s, add, status, snapshot, latest, writes} = setup()
         add(0x570, 0x72, 'Bereich')
         add(0x5f0, 0x72, 'Andere Bezeichnung')
         for (const a of [0x530, 0x531, 0x533, 0x534, 0x537, 0x538]) add(a, 0x72, 'Kein Bereichsname')
+        d.finishOccupancy()
         status(0x570, 2, 255)
         status(0x530, 2, 254)
         await snapshot()
@@ -98,7 +99,9 @@ describe('AP13 readable source projection', () => {
         status(0x5f0, 2, 254)
         await snapshot()
         expect(latest('Lesbar/Meldebereiche/Bereich__0570/Gesperrt')).toBe('ON')
-        expect(latest('Lesbar/Meldebereiche/Sperrstatus/Andere_Bezeichnung__05F0')).toBe('ON')
+        expect(latest('Lesbar/Meldebereiche/Sperrstatus/Andere_Bezeichnung__05F0')).toBeUndefined()
+        expect(latest('reporting_area_bypasses/05F0/name')).toBe('Andere Bezeichnung')
+        expect(latest('reporting_area_bypasses/05F0/state')).toBe('ON')
         s.reset()
         status(0x5f0, 2, 255)
         await snapshot()
@@ -122,6 +125,29 @@ describe('AP13 readable source projection', () => {
     })
 })
 describe('AP13 readable rename and retained lifecycle', () => {
+    it('retires only the exact old bypass leaf after the paired Gesperrt ACK and restores independent projection if pairing is lost', async () => {
+        const {p, d, add, status, snapshot, latest, clears, writes} = setup()
+        const old = 'Lesbar/Meldebereiche/Sperrstatus/Eigener_Text__05F0'
+        const paired = 'Lesbar/Meldebereiche/Meldung__0570/Gesperrt'
+        add(0x570, 0x72, null, 'pending')
+        add(0x5f0, 0x72, 'Eigener Text')
+        add(0x5f1, 0x72, 'Meldung') // Same name as the area, wrong address.
+        status(0x5f0, 2, 252)
+        d.finishOccupancy()
+        await snapshot()
+        expect(latest(old)).toBe('ON')
+        add(0x570, 0x72, 'Meldung')
+        await snapshot()
+        expect(clears().map(w => w.topic)).toEqual([`${p.base}/${old}`])
+        expect(writes.findIndex(w => !w.queued && w.topic === `${p.base}/${paired}` && w.value === 'ON'))
+            .toBeLessThan(writes.indexOf(clears()[0]))
+        expect(latest('Lesbar/Meldebereiche/Sperrstatus/Meldung__05F1')).toBe('ON')
+        expect(latest('reporting_area_bypasses/05F0/state')).toBe('ON')
+        Object.assign(d.points.get(0x570), {occupancyConflict: true, nameStatus: 'unsupported'})
+        await snapshot()
+        expect(latest(old)).toBe('ON')
+        expect(clears()).toHaveLength(1)
+    })
     it('ACKs journal and replacement before rename clears, preserving technical/missing topics on a partial scan', async () => {
         const {p, d, add, status, snapshot, clears, writes, mqtt} = setup()
         add(7, 0x71, 'Alter Name')

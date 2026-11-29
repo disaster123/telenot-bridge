@@ -23,7 +23,7 @@ Examples below are anonymous and synthetic:
   Ausgänge/Licht__0510                         ON
   Meldebereiche/Bereich__0570/Zustand           OFF
   Meldebereiche/Bereich__0570/Gesperrt          UNKNOWN
-  Meldebereiche/Sperrstatus/Sperre__05F0        UNKNOWN
+  Meldebereiche/Sperrstatus/Sperre__05F1        UNKNOWN
   Sicherungsbereiche/Bereich_1/Intern_scharf__0531  OFF
   Unbenannt/Meldegruppen/Leerer_Text__0003       OFF
   Unbenannt/Meldegruppen/Text_Timeout__0004      UNKNOWN
@@ -32,10 +32,14 @@ Examples below are anonymous and synthetic:
 
 German group labels are deliberate: `Meldegruppen` maps only protocol inputs,
 `Meldebereiche` only reporting-area status, `Ausgänge` only ordinary supported
-outputs. The bypass point remains independent under `Meldebereiche/Sperrstatus`;
-reporting-area `Gesperrt` reuses the existing confirmed +0080 bypass projection.
-Names do not decide grouping or pairing. Its validity is independent of `Zustand`.
-Unknown/stale coverage produces `UNKNOWN`, never a fabricated OFF.
+outputs. A coherent protocol pair at `reporting address + 0x80` uses the reporting
+area's `Gesperrt` leaf when the area has a journaled readable path. If the pair is
+uncertain or the area has no readable path, the bypass keeps its own leaf under
+`Meldebereiche/Sperrstatus` when its name outcome supports a readable path. The
+same rule applies to the corresponding `Unbenannt` groups. Pairing uses protocol
+addresses and namespace evidence, so the original texts can differ. `Gesperrt`
+keeps validity independent of `Zustand`. Original bypass metadata and state stay
+available in the technical topics. Unknown or expired coverage produces `UNKNOWN`.
 
 `Sicherungsbereiche/Bereich_1` is the verified area identity, not an inferred panel
 name. Only confirmed bit meanings appear: 0530 `Unscharf`, 0531 `Intern_scharf`,
@@ -108,6 +112,10 @@ the exact obsolete readable leaves using zero-byte retained messages. The final
 inventory removes retired path records only after those acknowledgments. A change
 back to an earlier name, reset or MQTT epoch change aborts obsolete cleanup work.
 Interrupted transactions retain all needed cleanup knowledge for a new process.
+The same transaction retires a journaled standalone bypass leaf once the paired
+readable replacement is acknowledged. The exact retained bypass leaf is cleared
+while the paired and technical topics remain available. ioBroker may keep empty
+objects for cleared paths and may need local reference updates.
 
 A missing address, or a change to a different protocol namespace, is **not** a
 same-point name change. Its old readable leaves stay `UNKNOWN` and journaled until
