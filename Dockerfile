@@ -1,41 +1,24 @@
-# Stage 1: Build Stage
-FROM node:22-alpine AS builder
-
-RUN apk update && apk add --no-cache dumb-init
-
-# Set working directory
+FROM node:22-alpine AS dependencies
 WORKDIR /app
-
-# Install dependencies
 COPY package.json yarn.lock ./
-RUN yarn install --frozen-lockfile --production && \
-     yarn cache clean
+# Native serial bindings can build if a matching prebuild is unavailable. The
+# development-only Husky hook is not part of a production dependency install.
+RUN apk add --no-cache python3 make g++ && \
+    node -e "const fs = require('node:fs'); const p = require('./package.json'); delete p.scripts.prepare; fs.writeFileSync('package.json', JSON.stringify(p))" && \
+    yarn install --frozen-lockfile --production && yarn cache clean
 
-# Copy source code
-COPY . .
-
-# Stage 2: Production Stage
 FROM node:22-alpine
-
-# Set working directory
+RUN apk add --no-cache dumb-init && \
+    addgroup -S appgroup && adduser -S appuser -G appgroup
 WORKDIR /app
-
-# Create a non-root user and group
-RUN addgroup -S appgroup && adduser -S appuser -G appgroup
-
-# Copy only necessary files and node_modules from the builder stage with ownership set to appuser
-COPY --from=builder /usr/bin/dumb-init /usr/bin/dumb-init
-COPY --from=builder --chown=appuser:appgroup /app/node_modules ./node_modules
-COPY --from=builder --chown=appuser:appgroup /app/package.json /app/yarn.lock ./
-COPY --from=builder --chown=appuser:appgroup /app/src ./src
-COPY --from=builder --chown=appuser:appgroup /app/.env.example ./.env
-
-# Switch to the non-root user
+COPY --from=dependencies --chown=appuser:appgroup /app/node_modules ./node_modules
+COPY --chown=appuser:appgroup package.json yarn.lock ./
+# Explicit source paths and the context allowlist exclude local configuration,
+# .env files, captures and logs. No example environment is baked into the image.
+COPY --chown=appuser:appgroup src/index.mjs src/config.mjs ./src/
+COPY --chown=appuser:appgroup src/services ./src/services
+COPY --chown=appuser:appgroup src/utils ./src/utils
 USER appuser
-
-# Define environment variables (can be overridden at runtime)
 ENV NODE_ENV=production
-
-# Start the application
 ENTRYPOINT ["/usr/bin/dumb-init", "--"]
 CMD ["node", "src/index.mjs"]

@@ -1,6 +1,7 @@
-import config from '../../config/config.mjs'
+import config from '../../config.mjs'
 
 export const mqttShutdownError = new Error('MQTT handler closed')
+export const mqttSupersededError = new Error('MQTT publication superseded')
 
 /**
  * Handles MQTT message publishing.
@@ -34,9 +35,10 @@ class MqttPublisher {
             }
 
             this.logger.debug(`Preparing to publish message to topic: ${topic}`)
+            const { payloadFormat, ...publishOptions } = options
             let payload = message
 
-            if (config.Connection.mqttConfig.use_json_payload && typeof message === 'string') {
+            if (payloadFormat !== 'scalar' && config.Connection.mqttConfig.use_json_payload && typeof message === 'string') {
                 // Skip JSON parsing for specified topics
                 const skipJsonParsing = topic === config.Connection.mqttConfig.stateTopic
 
@@ -65,27 +67,39 @@ class MqttPublisher {
                     return
                 }
                 if (err) {
-                    if (err !== mqttShutdownError) {
+                    if (err !== mqttShutdownError && err !== mqttSupersededError) {
                         this.logger.error(`Failed to publish to ${topic}: ${err.message}`)
                     }
                     reject(err)
                 } else {
-                    this.logger.info(`Successfully published to ${topic}`)
+                    this.logger.debug(`Successfully published to ${topic}`)
                     resolve()
                 }
             }
+            complete.topic = topic
             this.pending.add(complete)
             try {
-                this.mqttClient.publish(topic, payload, options, complete)
+                this.mqttClient.publish(topic, payload, publishOptions, complete)
             } catch (error) {
                 complete(error)
             }
         })
     }
 
-    cancelPending(error) {
+    cancelPending(error, prefix = '', exact = false) {
         for (const complete of this.pending) {
+            if (exact ? complete.topic !== prefix : !complete.topic.startsWith(prefix)) {
+                continue
+            }
             complete(error)
+            // mqtt.js retains unacknowledged QoS1 packets independently of our
+            // promises. Remove these too, so reconnect cannot resend invalid state.
+            // Callback identity selects only packets owned by this publisher.
+            for (const [id, outgoing] of Object.entries(this.mqttClient.outgoing ?? {})) {
+                if (outgoing.cb === complete) {
+                    this.mqttClient.removeOutgoingMessage?.(Number(id))
+                }
+            }
         }
     }
 

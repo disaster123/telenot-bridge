@@ -190,68 +190,6 @@ describe('CommandHandler', () => {
         })
     })
 
-    describe('addCommand', () => {
-        beforeEach(() => {
-            commandHandler = new CommandHandler(
-                mockLogger,
-                mockTelenotService,
-                mockVirtualStateHandler,
-            )
-        })
-
-        it('should add new command successfully', () => {
-            const mockFunction = jest.fn()
-            commandHandler.addCommand('NEW_COMMAND', mockFunction)
-
-            expect(commandHandler._commandMap['NEW_COMMAND']).toBe(mockFunction)
-        })
-
-        it('should throw error when adding duplicate command', () => {
-            const mockFunction = jest.fn()
-
-            expect(() => {
-                commandHandler.addCommand('DISARM', mockFunction)
-            }).toThrow('Command DISARM already exists')
-        })
-
-        it('should execute newly added command', () => {
-            const mockFunction = jest.fn()
-            commandHandler.addCommand('NEW_COMMAND', mockFunction)
-
-            const result = commandHandler.handleCommand('NEW_COMMAND')
-
-            expect(result).toBe(true)
-            expect(mockFunction).toHaveBeenCalled()
-        })
-
-        it('should handle adding multiple new commands', () => {
-            const mockFunction1 = jest.fn()
-            const mockFunction2 = jest.fn()
-
-            commandHandler.addCommand('COMMAND1', mockFunction1)
-            commandHandler.addCommand('COMMAND2', mockFunction2)
-
-            commandHandler.handleCommand('COMMAND1')
-            expect(mockFunction1).toHaveBeenCalled()
-
-            commandHandler.handleCommand('COMMAND2')
-            expect(mockFunction2).toHaveBeenCalled()
-        })
-
-        it('should maintain existing commands when adding new ones', () => {
-            const mockFunction = jest.fn()
-            commandHandler.addCommand('NEW_COMMAND', mockFunction)
-
-            // Test new command
-            commandHandler.handleCommand('NEW_COMMAND')
-            expect(mockFunction).toHaveBeenCalled()
-
-            // Test existing command
-            commandHandler.handleCommand('DISARM')
-            expect(mockTelenotService.disarmArea).toHaveBeenCalled()
-        })
-    })
-
     describe('error handling', () => {
         beforeEach(() => {
             commandHandler = new CommandHandler(
@@ -281,12 +219,7 @@ describe('CommandHandler', () => {
             }).toThrow('Virtual state handling failed')
         })
 
-        it('should handle invalid command functions gracefully', () => {
-            commandHandler.addCommand('INVALID', null)
-            const result = commandHandler.handleCommand('INVALID')
-            expect(result).toBe(false)
-            expect(mockLogger.verbose).toHaveBeenCalledWith('Unknown command: INVALID')
-        })
+
     })
 })
 

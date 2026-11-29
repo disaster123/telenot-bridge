@@ -1,242 +1,144 @@
-# 📟 Telenot Bridge
+# Telenot Bridge
 
-![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)
-![Version](https://img.shields.io/badge/version-0.1.0-blue)
-![Node.js CI](https://img.shields.io/badge/build-passing-brightgreen.svg)
-![Documentation](https://img.shields.io/badge/docs-passing-brightgreen)
-![Coverage](https://img.shields.io/badge/coverage-99%25-brightgreen.svg)
-[![Known Vulnerabilities](https://snyk.io/test/github/carhensi/telenot-bridge/badge.svg)](https://snyk.io/test/github/carhensi/telenot)
-![CI](https://github.com/carhensi/telenot-bridge/actions/workflows/ci.yml/badge.svg)
-![CodeQL Analysis](https://github.com/carhensi/telenot-bridge/actions/workflows/codeql-analysis.yml/badge.svg)
-![Docker Publish](https://github.com/carhensi/telenot-bridge/actions/workflows/docker-publish.yml/badge.svg)
+A native Node.js MQTT bridge for Telenot complex 400 GMS over local RS232 or a
+serial-to-TCP converter. Occupancy, names and current cyclic state are discovered
+automatically; no static addresses, location files or local JavaScript configuration
+are needed. Technical JSON, primitive scalar fields and a German names-first
+ioBroker tree are always published. Home Assistant autodiscovery and static sensor
+management have been removed in AP12.
 
-## 🔒 Integrate Telenot Alarm System with HomeAssistant and HomeKit
+The panel's RS232 interface must already be configured for GMS by the installer.
+This bridge is not a replacement for the alarm panel or a certified alarm interface.
 
-This Node.js application serves as a bridge between the **Telenot Complex 400H** alarm system, **Home Assistant**, and **HomeKit**. It enables seamless integration, providing enhanced control and monitoring of your security system. Additionally, it supports a virtual `arm_night` mode, ideal for advanced automations. Devices in Home Assistant are automatically configured with appropriate vendor and sensor icons for a polished experience. Communication with the Telenot alarm system is facilitated via its existing RS232 interface.
+For an existing installation, read [AP12 migration](AP12-MIGRATION.md) **before
+cutover**. Old retained static/HA values are not removed automatically. Migrate old
+ioBroker/automation dependencies before production cutover. The user verified the
+F23 full run and recovery; AP13's actual ioBroker appearance and AP12 deployment
+checks remain pending.
 
-Compared to the official Interface KNX 400 IP, this solution is significantly more cost-effective but does not provide the same level of robustness, features and is not VdS certified.
+## Start from a fresh checkout
 
-**Note:** The RS-232 port of the Telenot system must be configured for **GMS output** (consult your installer).
-
----
-
-## 🚀 Features
-
-- 🏝️ **Arm Away** (`arm_away`)
-- 🏡 **Arm Home** (`arm_home`)
-- 🌙 **Arm Night** (`arm_night`) - *Virtual Mode for customized automations*
-- 🏠 **HomeAssistant Discovery** - Automatically discover sensors and devices
-- 📡 **MQTT Integration** - Communicate over MQTT for real-time updates
-- 🛡️ **Secure Communication** - Handles secure connections with your alarm system
-- 📖 **Detailed Logging** - Customizable logging levels for easier debugging
-- ✅ **High Test Coverage** - Jest tests with over 99% coverage ensure reliability
-
----
-
-## 🔧 Hardware Requirement
-
-You have three options to connect to your Telenot alarm system's RS232 port:
-
-### Option A: Direct serial connection (local tty device)
-
-- Connect the Telenot RS232 port directly to your server's serial port (e.g., `/dev/ttyS0` or `/dev/ttyUSB0`)
-- Requires a straight-through RS-232 cable or USB-to-RS232 adapter
-- Set `SERIAL_TTY_PATH=/dev/ttyS0` in your `.env` file
-- See [Serial device setup](#serial-device-setup-udev--docker-compose) section below
-
-### Option B: RS232-to-Ethernet TCP/IP converter
-
-- USR-TCP232-302 Tiny (or similar RS232-to-Ethernet module)
-- Configure the module: 9600 bps, 8-bit, no parity, 1 stop bit
-- Set `TELNETHOST` and `TELNETPORT` in your `.env` file
-
-### Option C: socat TCP bridge
-
-- Use `socat` to create a TCP server from a local serial device
-- Set `TELNETHOST` and `TELNETPORT` in your `.env` file
+Use Node.js 22 (the CI/image target) and the committed Yarn lockfile:
 
 ```sh
-USB_SERIAL_DEVICE=/dev/ttyS0
-LISTENPORT=12055
-socat TCP-L:${LISTENPORT},reuseaddr,fork,sndbuf=8192,rcvbuf=8192,cork ${USB_SERIAL_DEVICE},b9600,raw,echo=0
+yarn install --frozen-lockfile
+# New installations only; do not overwrite an existing private .env.
+test -f .env || cp .env.example .env
+# Edit .env with your broker and transport settings.
+npm start
 ```
 
-## 🔧 Configuration
+For TCP, set `SERIAL_TTY_PATH=` and configure `TELNETHOST`/`TELNETPORT`.
+For direct serial, set `SERIAL_TTY_PATH` to the device path visible to the process
+and `SERIAL_BAUDRATE` (default 9600; 8 data bits, no parity, 1 stop bit).
+A nonempty serial path takes priority over TCP. A converter or socat can expose
+the existing RS232 stream; the bridge uses plain TCP, not Telnet negotiation.
 
-- Rename .env.example to .env:
+The central [configuration module](src/config.mjs) loads the checkout-root `.env`
+before its consumers. Explicit process/container environment wins. The `.env` file
+is optional when all settings are supplied by the process environment. There are
+no discovery/HA feature flags and no `src/config` directory to generate or mount.
+The [environment reference](AP12-MIGRATION.md#environment-reference) lists defaults,
+retained names, removed names and the two optional replacements for old JS settings.
 
-```bash
-cp -r config-example config
-cp .env.example .env
+## Docker / Compose
+
+Build the checked-out feature branch rather than assuming an upstream `latest`
+image contains it:
+
+```sh
+cp docker-compose.yaml.example docker-compose.yaml
+# Edit .env and the serial device mapping as needed.
+docker compose config --quiet
+docker compose up -d --build telenot
 ```
 
-- Edit the .env file with your configuration:
+The example uses `env_file: .env`, a host `/dev/serial/by-id/...` selected by
+`SERIAL_DEVICE_HOST`, container path `/dev/ttyTelenot`, and numeric `group_add: "20"`.
+Keep your working host by-id path and group; the container user needs permission
+for that device. `SERIAL_TTY_PATH=/dev/ttyTelenot` must match the container mapping.
+For TCP remove `devices`/`group_add` and leave `SERIAL_TTY_PATH` empty. USB replugging
+may require recreating the container's device mapping.
 
-```bash
-# MQTT Configuration
-MQTTHOST=mqtt://your_mqtt_broker
-MQTTPORT=1883
-MQTTUSER="your_mqtt_username"
-MQTTPASSWORD="your_mqtt_password"
+Remove the old `./src/config:/app/src/config:ro` volume. No source/config volume is
+needed. Docker uses explicit source copies and a context allowlist: it does not
+copy `.env`, private old configuration, captures or host logs, and does not turn
+`.env.example` into runtime configuration. Local Node logs are in `src/logs`; the
+container also logs to stdout/stderr (`docker compose logs telenot`). No log volume
+is required for startup.
 
-# Transport Configuration (choose one)
-# Option A: TCP converter (telnet-style)
-TELNETHOST=your_telenot_ip
-TELNETPORT=your_telenot_port
+## MQTT and controls
 
-# Option B: local serial device
-SERIAL_TTY_PATH=/dev/ttyUSB0
-SERIAL_BAUDRATE=9600
+The configured `PUBLISHTOPIC` (default `telenot/alarm`) owns native topics:
 
-# Other configurations...
+- `native/points/XXXX/state`: JSON metadata, ON/OFF/null state, validity/generation.
+- `native/inputs`, `outputs`, `reporting_areas`, `reporting_area_bypasses`,
+  `security_areas`, `system_status`: stable address-based scalar fields.
+- `native/Lesbar`: German `Meldegruppen`, `Meldebereiche`, `Sicherungsbereiche`,
+  `Ausgänge`, final `Unbenannt`; direct ON/OFF/UNKNOWN leaves with name then address.
+- `native/inventory`, `discovery`, `status`: metadata/journal, acquisition/coverage,
+  and current state synchronization. Completion does not imply deletion authority.
+
+See [native MQTT/protocol limits](NATIVE-DISCOVERY.md) and
+[readable tree contract](READABLE-MQTT.md). These native contracts and the AP13
+retained journal are unchanged by AP12. Names never determine classification,
+addressing or control. Unknown/stale state is never inferred from occupancy.
+
+`COMMANDTOPIC` still accepts `DISARM`, `ARM_HOME`, `ARM_AWAY`, `ARM_NIGHT`, `RESET`
+for the existing area-1 controls. `ARM_NIGHT` sends the existing internal-arm command
+and maps the subsequently verified home state to `armed_night`; it adds no panel
+mode/action. Disarm resets virtual mode. The existing command encoder, serial/TCP
+writes, control priority and retry behavior are preserved. `STATETOPIC` still emits
+`disarmed`, `armed_home`, `armed_away`, `armed_night`, `triggered`. AP12 clears that
+retained topic with a true zero-byte payload if verified area-1 coverage is missing,
+stale or inconsistent; consumers must handle an empty/absent state as unknown.
+Only confirmed 0530–0533 cyclic bits produce the general alarm state. Historical
+messages no longer override it; no static alarm mapping or multi-area guess remains.
+Publishing to the base publish topic still requests the current general alarm state.
+
+Global `<publishTopic>/status` is retained `online`/`offline` with an offline LWT.
+Only supported semantic panel communication makes it online; framing/checksum
+success or unknown/unsupported-only records do not. A broker connection alone does not.
+`PANEL_TRAFFIC_TIMEOUT_MS` defaults to 60000 and also bounds per-address freshness.
+Global availability cannot replace per-point validity. ioBroker consumers need a
+script/automation combining MQTT connection, global LWT availability, individual
+validity and native generation; raw browsable leaves do not implement that rule.
+See [F9 consumer pseudocode and limits](REVIEW-FOLLOWUPS.md#f9-consumer-availability-and-iobroker-requirements). After an abrupt bridge/network
+loss, consumers must honor availability and their own broker connectivity before
+using retained values. MQTT reconnect does not start a GMS scan. Graceful shutdown
+publishes offline and closes the serial/TCP handle and timers.
+
+## Validation and hardware checks
+
+```sh
+npm test -- --runInBand
+npm run lint
+git diff --check
 ```
 
-- Configure your sensors in `src/config/`:
-  - See [Configuration Guide](src/config-example/README.md) for detailed instructions
-  - Includes device type mapping, Telenot terminology, and troubleshooting
+Tests use public reference vectors and anonymous synthetic data, with no local
+configuration or hardware. See [AP12 validation/self-check](AP12-REVIEW.md) for the
+removed/rewritten-test ledger and remaining risks. The
+[hardware checklist](HARDWARE-CHECKLIST.md) includes exact filtered diagnostic
+commands and pending AP12/AP13 checks. Never share unfiltered logs, panel names,
+inventory dumps or captures.
 
-## Serial device setup (udev + docker-compose)
+Protocol work references [carhensi/telenot-esp-bridge](https://github.com/carhensi/telenot-esp-bridge).
+Thanks to Michel Munzert for the initial application that inspired this project.
+Licensed under the [ISC License](LICENSE).
 
-If you choose a local serial device (set `SERIAL_TTY_PATH`), follow these steps to give the container safe access to the device `/dev/ttyS0`.
+MQTT command publishers must use **nonretained** publications. Retained deliveries
+(replays on subscription/reconnect) are rejected before command dispatch. MQTT
+3.1.1 can deliver a newly published retained command to an existing subscriber
+with `retain=false`; the bridge cannot detect that publisher-side misuse. Remove
+any old retained command manually using your reviewed exact command topic, and
+configure command publishers never to retain commands.
 
-1. Create a host group and a udev rule so the device is owned by that group with rw permissions:
 
-```bash
-# create group
-sudo groupadd telenot
-
-# create udev rule (owner group `telenot`, mode 0660)
-echo 'KERNEL=="ttyS0", GROUP="telenot", MODE="0660"' | sudo tee /etc/udev/rules.d/99-telenot-tty.rules
-
-# reload rules and trigger
-sudo udevadm control --reload-rules
-sudo udevadm trigger --type=devices --action=change /dev/ttyS0
-
-# add your host user to the group (log out/in afterwards)
-sudo usermod -aG telenot $USER
-
-# verify
-ls -l /dev/ttyS0
-```
-
-2. Map the device into the container and add the host group to the container process in `docker-compose.yaml`:
-
-```yaml
-services:
-   telenot:
-      devices:
-         - /dev/ttyS0:/dev/ttyS0
-      group_add:
-         - telenot
-      environment:
-         - SERIAL_TTY_PATH=/dev/ttyS0
-         - SERIAL_BAUDRATE=9600
-```
-
-**Notes:**
-
-- Using `group_add` lets the container process access the device without running as root.
-- Alternatively, create the same `telenot` group inside the image (matching the GID) and run the container user in that group.
-- Avoid `MODE="0666"` or `privileged: true` in production for security reasons.
-- The socat bridge is useful for testing or when you need network-based access to a local serial port.
-
-## 🏃‍♂️ Usage
-
-Start with running the ready to use container:
-
-```bash
-docker run -i -t \
-   --env-file=.env \
-   -v $(pwd)/logs:/usr/src/app/logs \
-   -v $(pwd)/locations:/usr/src/app/config/locations \
-   ghcr.io/carhensi/telenot-bridge:latest
-```
-
-## 📡 HomeAssistant Integration
-
-Ensure that `HOMEASSISTANT_AUTODISCOVERY` is set to true in your `.env` file to enable automatic discovery of your Telenot sensors in HomeAssistant.
-
-## 📦 Development
-
-```bash
-# Clone the repository
-git clone https://github.com/carhensi/telenot-bridge.git
-
-# Navigate into the directory
-cd telenot-bridge
-
-# Install dependencies
-yarn install
-
-```
-
-## 🧪 Testing
-
-The project includes Jest tests with excellent coverage (>99%). To run the tests:
-
-`yarn test`
-
-For coverage report:
-
-`yarn test:coverage`
-
-## 🤝 Contributing
-
-Contributions are welcome! Please open an issue or submit a pull request.
-
-## 🙏 Acknowledgements
-
-- [Michel Munzert](https://github.com/michelde) for the initial application that inspired this project.
-- Telenot for their robust alarm systems.
-- HomeAssistant community for making smart home integration accessible.
-
-## 📄 License
-
-This project is licensed under the ISC License.
-
-## 📞 Support
-
-For any questions or support, please open an issue on GitHub.
-
-✨ Enjoy
-
-Panel availability uses the existing `<publishTopic>/status` topic and MQTT offline
-last will. A broker connection alone reports `offline`; only a complete frame with
-valid length, checksum and terminator makes it `online`. Transport loss or no valid
-panel traffic for `Connection.panelTrafficTimeoutMs` (default 60000 ms) reports
-`offline`. This is a configurable inactivity threshold, not a guaranteed protocol
-heartbeat interval: choose a value above the longest normal interval observed for
-your panel. No polling or new status requests are sent. Broker connectivity remains
-separate internally; reconnecting the broker does not renew panel freshness.
-
-Alarm state is unknown on startup and is not published as disarmed. System state
-telegrams provide authoritative state, including virtual night mode. To derive
-alarm state from configured sensors, add `alarmState: 'armed_home'`,
-`alarmState: 'armed_away'` or `alarmState: 'disarmed'` to the corresponding position
-(as in the example), or set `Telenot.alarmStateTopics` with those keys and your
-sensor topics. Topics are never inferred from a fixed installation path. Disarmed
-requires an observed disarmed signal or both arming sensors observed OFF. Aggregate
-state now uses the same lowercase `disarmed`, `armed_home`, `armed_away` payloads
-as system state telegrams; consumers of the former uppercase aggregate responses
-must accept these existing system state values. Sensor JSON payloads are unchanged.
-
-MQTT publication does not block panel acknowledgements. Retained current states
-coalesce to the latest value per topic while a write is in flight; intermediate
-pending values are not an event history. Snapshot work is serialized and coalesced
-by content area. The validated frame queue holds at most 128 frames, pauses the
-transport at half capacity, and requests transport recovery on overflow instead
-of silently acknowledging discarded frames. MQTT startup fails on the first
-connection failure; after startup, mqtt.js alone owns automatic broker reconnects.
-
-Shutdown stops panel work, transport retries and the availability watchdog, closes
-the serial/TCP handle, and explicitly publishes retained `offline` before graceful
-MQTT disconnect. An unavailable broker or stalled shutdown callback falls back to
-forced MQTT close after five seconds. TCP recovery also retains its data callbacks
-and retries on one timer, disposing the previous socket before creating another.
-
-Serial recovery retries the configured device path indefinitely. USB replugging
-can change that path; use a stable device identity where available. A Docker
-container's device mapping may still refer to a removed device after replugging;
-the bridge cannot repair the host/container mapping and the container may need to
-be recreated. No hardware or private installation configuration is needed for the
-test suite: Jest uses the public example configuration.
+PR #2 [F1–F9 implementation/verification notes](REVIEW-FOLLOWUPS.md) describe the
+retained-journal recovery barrier, broker ordering requirement/ACLs, connected retry,
+per-address absence proof, conflict quarantine, bounded acquisition recovery and
+cached state work. No new environment variables. Recovery uses a temporary
+MQTT 5 reader and the existing inventory. The internal `native/_recovery` topic
+is reserved for the ordered-broker fallback. ioBroker normally replies directly
+when **Publish states on subscribe** is enabled. See the recovery notes for broker limits.

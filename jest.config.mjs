@@ -5,7 +5,6 @@ export default {
     testMatch: ['**/__tests__/**/*.mjs', '**/?(*.)+(spec|test).mjs'],
     verbose: true,
     moduleNameMapper: {
-        '/config/config[.]mjs$': '<rootDir>/src/config-example/config.mjs',
         '^@/(.*)$': '<rootDir>/src/$1',
     },
     fakeTimers: {

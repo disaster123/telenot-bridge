@@ -1,19 +1,33 @@
 import { jest, describe, it, expect, beforeEach } from '@jest/globals'
 import { EventEmitter } from 'node:events'
-import config from '../src/config/config.mjs'
+import config from '../src/config.mjs'
 
 const mqtt = { connect: jest.fn() }
 jest.unstable_mockModule('mqtt', () => ({ default: mqtt }))
 const { default: MqttHandler } = await import('../src/services/mqtt/MqttHandler.mjs')
-let client, handler, logger
+let client, handler, logger, retainedRead
 beforeEach(() => {
     client = new EventEmitter()
     client.connected = false
     client.publish = jest.fn((topic, message, options, callback) => callback?.())
-    client.subscribe = jest.fn((topic, callback) => callback())
+    client.subscribe = jest.fn((topic, options, callback) => (callback ?? options)())
     client.end = jest.fn((force, callback) => callback?.())
     logger = Object.fromEntries(['info', 'error', 'warn', 'debug'].map((key) => [key, jest.fn()]))
-    mqtt.connect.mockReset().mockReturnValue(client)
+    retainedRead = (reader, topic) => reader.emit('message', topic, Buffer.alloc(0), {retain: true, qos: 1})
+    mqtt.connect.mockReset().mockImplementation((url, options) => {
+        if (typeof url === 'string') {
+            client.options = options
+            return client
+        }
+        const reader = new EventEmitter()
+        reader.subscribe = jest.fn((topic, options, callback) => {
+            callback(null, [{topic, qos: 1}])
+            retainedRead(reader, topic)
+        })
+        reader.end = jest.fn()
+        Promise.resolve().then(() => reader.emit('connect'))
+        return reader
+    })
     handler = new MqttHandler(logger)
 })
 
@@ -23,6 +37,74 @@ async function start() {
     client.emit('connect')
     await ready
 }
+
+it('F20 recovers delayed ioBroker inventory without a self-echo or an unsafe early cross-client barrier', async () => {
+    const {default: Publisher} = await import('../src/services/native/NativePublisher.mjs')
+    const {default: Discovery} = await import('../src/services/native/Discovery.mjs')
+    const {default: Store} = await import('../src/services/native/AddressStateStore.mjs')
+    await start()
+    const publisher = new Publisher(handler, 'example')
+    const discovery = new Discovery()
+    const store = new Store()
+    discovery.occupancy.ingest({occupancy: true, device: 0, address: 0, ext: 0x71, bits: Buffer.from([254])})
+    Object.assign(discovery.points.get(0), {name: 'Example', nameStatus: 'known'})
+    const inventoryTopic = `${publisher.base}/inventory`
+    const probeTopic = `${publisher.base}/_recovery`
+    const prior = JSON.stringify({schema: 1, panel: 'complex400', scope: publisher.base, points: [], cleanupAddresses: [7]})
+    const retained = {retain: true, qos: 1}
+    const handleCommand = jest.fn()
+    handler.setTelenotInstance({commandHandler: {handleCommand}})
+    let reader
+    let storedProbe
+    retainedRead = (connection, topic) => {
+        reader = connection
+        if (topic === probeTopic) {
+            const id = connection.subscribe.mock.calls.at(-1)[1].properties.subscriptionIdentifier
+            connection.emit('message', topic, Buffer.from(storedProbe), {...retained, properties: {subscriptionIdentifier: id}})
+        }
+    }
+    client.publish.mockImplementation((topic, value, options, callback) => {
+        callback?.()
+        if (topic === probeTopic) {
+            storedProbe = value // ioBroker stores nonretained values too.
+            if (!options.retain) {
+                reader.emit('message', topic, Buffer.from(value), {qos: 1, retain: false, properties: {subscriptionIdentifier: 2}})
+            }
+        }
+    })
+    try {
+        publisher.start()
+        publisher.snapshot(discovery, store, true)
+        await jest.advanceTimersByTimeAsync(1400)
+        expect(mqtt.connect.mock.calls[1][0]).toMatchObject({protocolVersion: 5, reconnectPeriod: 0, will: undefined})
+        expect(mqtt.connect.mock.calls[1][0].clientId).not.toBe(client.options.clientId)
+        expect(reader.subscribe.mock.calls.map(([topic]) => topic)).toEqual([inventoryTopic, probeTopic, probeTopic])
+        reader.emit('message', config.Connection.mqttConfig.commandTopic, Buffer.from('ARM_NIGHT'), {qos: 1, retain: false})
+        expect(handleCommand).not.toHaveBeenCalled()
+        expect(publisher.ready).toBe(false)
+        expect(client.publish.mock.calls.some(([topic]) => topic === inventoryTopic ||
+            topic.startsWith(`${publisher.base}/points/`) || topic.startsWith(`${publisher.base}/Lesbar/`))).toBe(false)
+
+        reader.emit('message', inventoryTopic, Buffer.from(prior), retained)
+        await jest.advanceTimersByTimeAsync(0)
+        expect(publisher.ready).toBe(true)
+        expect(publisher.inventory.cleanupAddresses).toContain(7)
+        expect(client.publish.mock.calls.some(([topic]) => topic === `${publisher.base}/points/0000/state`)).toBe(true)
+        expect(reader.end).toHaveBeenCalledTimes(1)
+
+        const staleReader = reader
+        client.connected = false; client.emit('offline')
+        client.connected = true; client.emit('connect')
+        await jest.advanceTimersByTimeAsync(0)
+        staleReader.emit('message', inventoryTopic, Buffer.from(prior), retained)
+        expect(publisher.ready).toBe(false)
+        reader.emit('message', inventoryTopic, Buffer.from(prior), retained)
+        await jest.advanceTimersByTimeAsync(0)
+        expect(publisher.ready).toBe(true)
+    } finally {
+        publisher.close(); store.close(); await handler.close()
+    }
+})
 
 describe('F04 MQTT lifecycle', () => {
     it('keeps one client and publisher through repeated disconnect and reconnect events', async () => {
@@ -70,7 +152,7 @@ describe('F04 MQTT lifecycle', () => {
         await handler.subscribeToCommandTopic()
         await handler.subscribeToCommandTopic()
         const command = jest.fn()
-        handler.setTelenotInstance({ handleCommandMessage: command })
+        handler.setTelenotInstance({ commandHandler: {handleCommand: command} })
         const other = jest.fn()
         handler.onMessage(other)
         client.emit('message', config.Connection.mqttConfig.commandTopic, Buffer.from('arm'))
@@ -94,7 +176,7 @@ describe('F04 MQTT lifecycle', () => {
         client.subscribe.mockImplementation((topic, callback) => callback(new Error('denied')))
         await expect(handler.subscribe('test')).rejects.toThrow('denied')
         const command = jest.fn()
-        handler.setTelenotInstance({ handleCommandMessage: command })
+        handler.setTelenotInstance({ commandHandler: {handleCommand: command} })
         handler.handleCommand('unrelated', 'arm')
         expect(command).not.toHaveBeenCalled()
         handler.setTelenotInstance(null)
@@ -288,29 +370,30 @@ describe('F11 MQTT shutdown', () => {
     })
 })
 
-it('F05/F09 registers complete snapshots immediately while older MQTT writes are pending', async () => {
-    const { default: StateManager } = await import('../src/services/telenot/StateManager.mjs')
+it('F05/F09 records typed alarm changes immediately while older MQTT writes are pending', async () => {
+    const {default: StateManager} = await import('../src/services/telenot/StateManager.mjs')
+    const {default: Store} = await import('../src/services/native/AddressStateStore.mjs')
+    const {parseFrame, encodeFrame} = await import('../src/services/native/Protocol.mjs')
     await start()
     await handler.flushPublication(`${config.Connection.mqttConfig.publishTopic}/status`)
+    const store = new Store()
     const manager = new StateManager(logger, handler)
-    const content = { positions: [{ name: 'sensor', topic: 'sensor', hex: '00' }] }
+    manager.source = () => store.alarmState()
     let release
-    client.publish.mockImplementationOnce((topic, message, options, callback) => {
-        release = callback
-    })
-    await manager.handleStateChange(new Map([[0, 1]]), 'test', content)
-    await manager.handleStateChange(new Map([[0, 0]]), 'test', content)
-    expect(manager.latestObservedStates.get('sensor')).toBe('OFF')
-    expect(JSON.parse(handler.latestPublications.get('sensor').message).state).toBe('OFF')
-    expect(manager.lastPublishedStates.has('sensor')).toBe(false)
+    client.publish.mockImplementationOnce((topic, message, options, callback) => {release = callback})
+    const status = bits => parseFrame(encodeFrame([0x73, 2, 5, 0x24, 0, 5, 0x30, 2, bits]))
+    store.ingest(status(0xfd))
+    await manager.publishAlarmState()
+    store.ingest(status(0xfb))
+    await manager.publishAlarmState()
+    const topic = config.Connection.mqttConfig.stateTopic
+    expect(store.alarmState()).toBe('armed_away')
+    expect(handler.latestPublications.get(topic).message).toBe('armed_away')
     release()
-    await handler.flushPublication('sensor')
-    expect(manager.lastPublishedStates.get('sensor')).toBe('OFF')
-    expect(
-        client.publish.mock.calls
-            .filter(([topic]) => topic === 'sensor')
-            .map(([, message]) => JSON.parse(message).state),
-    ).toEqual(['ON', 'OFF'])
+    await handler.flushPublication(topic)
+    expect(client.publish.mock.calls.filter(([t]) => t === topic).map(([, message]) => message))
+        .toEqual(['armed_home', 'armed_away'])
+    store.close()
     await handler.close()
 })
 
@@ -325,7 +408,7 @@ it('F13 subscribes once per connection through panel initialization without losi
     handler.setTelenotInstance(panel)
     await panel.init()
     const other = jest.fn()
-    handler.onMessage(other)
+    handler.onMessage((topic, ...args) => {if (topic === commandTopic) other(...args)})
     for (let connection = 1; connection <= 3; connection++) {
         await Promise.all([handler.subscribe(commandTopic), handler.subscribe(commandTopic)])
         expect(
@@ -339,6 +422,7 @@ it('F13 subscribes once per connection through panel initialization without losi
         client.connected = true
         client.emit('connect')
     }
+    await panel.close()
     await handler.close()
 })
 
@@ -357,7 +441,7 @@ it('F13 shares pending subscriptions, installs command callbacks before SUBACK a
     await retry
     handler.removeAllListeners()
     const command = jest.fn()
-    handler.setTelenotInstance({ handleCommandMessage: command })
+    handler.setTelenotInstance({ commandHandler: {handleCommand: command} })
     const ready = handler.subscribeToCommandTopic()
     client.emit('message', config.Connection.mqttConfig.commandTopic, Buffer.from('arm'))
     expect(command).toHaveBeenCalledTimes(1)
@@ -447,4 +531,386 @@ describe('F14 shutdown publication races', () => {
             retain: true,
         })
     })
+})
+
+it('AP8 isolates stale completion/finally callbacks across reconnect and panel generations', async () => {
+    await start()
+    await handler.flushPublication(`${config.Connection.mqttConfig.publishTopic}/status`)
+    const callbacks = []
+    client.publish.mockImplementation((topic, message, options, callback) => {
+        if (topic === 'native/point') callbacks.push(callback)
+        else callback?.()
+    })
+    const oldSuccess = jest.fn()
+    handler.queuePublish('native/point', 'ON', {retain: true, qos: 1}, oldSuccess)
+    const old = handler.latestPublications.get('native/point').running.catch(() => {})
+    client.connected = false
+    client.emit('offline')
+    handler.forgetPublications('native/')
+    const latestSuccess = jest.fn()
+    handler.queuePublish('native/point', 'null', {retain: true, qos: 1}, latestSuccess)
+    client.connected = true
+    client.emit('connect')
+    const latest = handler.latestPublications.get('native/point').running
+    await old
+    expect(handler.latestPublications.get('native/point').running).toBe(latest)
+    callbacks[0]()
+    callbacks.at(-1)()
+    await latest
+    expect(oldSuccess).not.toHaveBeenCalled()
+    expect(handler.latestPublications.get('native/point').published).toBe(1)
+    await handler.close()
+})
+
+it('F17 replays JSON and scalar state on MQTT reconnect without GMS rediscovery or stale reset values', async () => {
+    const oldJson = config.Connection.mqttConfig.use_json_payload
+    config.Connection.mqttConfig.use_json_payload = true
+    const {default: Telenot} = await import('../src/services/telenot/TelenotService.mjs')
+    const {encodeFrame} = await import('../src/services/native/Protocol.mjs')
+    let panel
+    try {
+        await start()
+        panel = new Telenot(logger, handler)
+        handler.setTelenotInstance(panel)
+        panel.socketManager.createConnection = jest.fn()
+        panel.socketManager.getConnectionStatus = () => true
+        panel.socketManager.sendData = jest.fn().mockResolvedValue()
+        panel.socketManager.closeConnection = jest.fn().mockResolvedValue()
+        await panel.init()
+        await panel.socketHandler.handleData(encodeFrame([0x40, 2]))
+        await panel.socketHandler.handleData(encodeFrame([0x73, 2, 5, 0x24, 0, 0, 0, 0x71, 0xfe]))
+        await panel.socketHandler.handleData(encodeFrame([0x73, 2, 5, 0x24, 0, 0, 0, 1, 0xfe]))
+        await jest.advanceTimersByTimeAsync(1001)
+        const count = panel.socketManager.sendData.mock.calls.length
+        const gateBeforeReconnect = {batch: panel.native.nameGate.batch, waiting: panel.native.nameGate.waiting,
+            checkpoint: panel.native.nameGate.checkpoint, bursts: panel.native.nameGate.bursts}
+        client.connected = false
+        client.emit('offline')
+        client.connected = true
+        client.emit('connect')
+        await jest.advanceTimersByTimeAsync(0)
+        await handler.flushPublication(`${config.Connection.mqttConfig.publishTopic}/native/points/0000/state`)
+        expect(panel.socketManager.sendData).toHaveBeenCalledTimes(count)
+        const topic = `${config.Connection.mqttConfig.publishTopic}/native/points/0000/state`
+        expect(JSON.parse(client.publish.mock.calls.filter(([t]) => t === topic).at(-1)[1])).toMatchObject({valid: true, state: 'ON'})
+        expect(panel.native.discovery.attempts).toBe(1)
+        expect({batch: panel.native.nameGate.batch, waiting: panel.native.nameGate.waiting,
+            checkpoint: panel.native.nameGate.checkpoint, bursts: panel.native.nameGate.bursts}).toEqual(gateBeforeReconnect)
+        const scalar = `${config.Connection.mqttConfig.publishTopic}/native/inputs/0000`
+        await handler.flushPublication(`${scalar}/state`)
+        expect(client.publish.mock.calls.filter(([t]) => t === `${scalar}/state`).at(-1)[1]).toBe('ON')
+        expect(client.publish.mock.calls.filter(([t]) => t === `${scalar}/valid`).at(-1)[1]).toBe('true')
+        client.connected = false
+        client.emit('offline')
+        panel.socketHandler.resetConnection()
+        await jest.advanceTimersByTimeAsync(1)
+        client.connected = true
+        client.emit('connect')
+        await jest.advanceTimersByTimeAsync(0)
+        await handler.flushPublication(`${scalar}/state`)
+        await handler.flushPublication(`${scalar}/valid`)
+        expect(client.publish.mock.calls.filter(([t]) => t === `${scalar}/state`).at(-1)[1]).toBe('UNKNOWN')
+        expect(client.publish.mock.calls.filter(([t]) => t === `${scalar}/valid`).at(-1)[1]).toBe('false')
+        expect(panel.socketManager.sendData).toHaveBeenCalledTimes(count)
+    } finally {
+        await panel?.close()
+        await handler.close()
+        config.Connection.mqttConfig.use_json_payload = oldJson
+    }
+})
+
+it('AP13 bounds retained allocation while permitting coalesced updates at capacity', () => {
+    handler.observePublication('existing', 'ON', {retain: true})
+    Object.defineProperty(handler.latestPublications, 'size', {get: () => 650000})
+    expect(() => handler.observePublication('existing', 'UNKNOWN', {retain: true})).not.toThrow()
+    expect(() => handler.observePublication('new-readable', 'OFF', {retain: true})).toThrow('limit exceeded')
+    expect(handler.latestPublications.get('existing').message).toBe('UNKNOWN')
+})
+
+it('AP13 journals readable renames across MQTT epochs, cancels exact old paths and ignores late callbacks', async () => {
+    const {default: Publisher} = await import('../src/services/native/NativePublisher.mjs')
+    const {default: Discovery} = await import('../src/services/native/Discovery.mjs')
+    const {default: Store} = await import('../src/services/native/AddressStateStore.mjs')
+    const oldJson = config.Connection.mqttConfig.use_json_payload
+    config.Connection.mqttConfig.use_json_payload = true
+    await start()
+    const p = new Publisher(handler, 'anonymous')
+    const d = new Discovery()
+    const store = new Store()
+    try {
+        p.start()
+        d.occupancy.ingest({occupancy: true, device: 0, address: 7, ext: 0x71, bits: Buffer.from([254])})
+        Object.assign(d.points.get(7), {name: 'Alt', nameStatus: 'known'})
+        store.ingest({kind: 'data', records: [{kind: 'block', device: 0, address: 7, ext: 1, bits: Buffer.from([254])}]})
+        p.snapshot(d, store, true)
+        await jest.advanceTimersByTimeAsync(1001)
+        const inventory = `${p.base}/inventory`
+        const old = `${p.base}/Lesbar/Meldegruppen/Alt__0007`
+        const next = `${p.base}/Lesbar/Meldegruppen/Neu__0007`
+        await handler.flushPublication(inventory)
+        await handler.flushPublication(old)
+        const unrelated = `${old}_unrelated`
+        handler.queuePublish(unrelated, 'OFF', {retain: true, qos: 1, payloadFormat: 'scalar'})
+        await handler.flushPublication(unrelated)
+        let late
+        let hold = true
+        client.publish.mockImplementation((topic, value, options, cb) => {
+            if (topic === inventory && hold) {hold = false; late = cb}
+            else cb?.()
+        })
+        d.points.get(7).name = 'Neu'
+        p.snapshot(d, store, true)
+        expect(late).toEqual(expect.any(Function))
+        const afterRename = client.publish.mock.calls.length
+        client.connected = false
+        client.emit('offline')
+        client.connected = true
+        client.emit('connect')
+        for (let n = 0; n < 30; n++) {await Promise.resolve(); if (p.cleaning) await p.cleaning}
+        late()
+        expect(p.cleaning).toBeNull()
+        expect(p.inventory.readablePoints.map(profile => profile.token)).toEqual(['Neu__0007'])
+        expect(handler.latestPublications.has(old)).toBe(false)
+        expect(handler.latestPublications.get(unrelated).message).toBe('OFF')
+        await handler.flushPublication(next)
+        expect(handler.latestPublications.get(next).message).toBe('ON')
+        expect(client.publish.mock.calls.slice(afterRename).filter(([topic]) => topic === old)
+            .every(([, value]) => value === 'UNKNOWN' || Buffer.isBuffer(value) && value.length === 0)).toBe(true)
+        expect(client.publish.mock.calls.filter(([topic, value]) => Buffer.isBuffer(value) && value.length === 0)
+            .every(([topic]) => topic === old)).toBe(true)
+        // A reset during a broker outage must replay unknown, never cached ON.
+        client.connected = false
+        client.emit('offline')
+        store.reset()
+        p.invalidate(store.generation)
+        client.connected = true
+        client.emit('connect')
+        await jest.advanceTimersByTimeAsync(0)
+        await handler.flushPublication(next)
+        expect(handler.latestPublications.get(next).message).toBe('UNKNOWN')
+    } finally {
+        p.close()
+        store.close()
+        await handler.close()
+        config.Connection.mqttConfig.use_json_payload = oldJson
+    }
+})
+
+it('AP13 samples actual readable freshness before reconnect replay when expiry callbacks have not run', async () => {
+    const {default: Publisher} = await import('../src/services/native/NativePublisher.mjs')
+    const {default: Discovery} = await import('../src/services/native/Discovery.mjs')
+    const {default: Store} = await import('../src/services/native/AddressStateStore.mjs')
+    await start()
+    const p = new Publisher(handler, 'anonymous')
+    const d = new Discovery()
+    const store = new Store()
+    try {
+        p.start()
+        d.occupancy.ingest({occupancy: true, device: 0, address: 7, ext: 0x71, bits: Buffer.from([254])})
+        Object.assign(d.points.get(7), {name: 'Kontakt', nameStatus: 'known'})
+        const fresh = () => store.ingest({kind: 'data', records: [{kind: 'block', device: 0, address: 7, ext: 1, bits: Buffer.from([254])}]})
+        fresh()
+        p.snapshot(d, store, true)
+        await jest.advanceTimersByTimeAsync(1001)
+        const readable = `${p.base}/Lesbar/Meldegruppen/Kontakt__0007`
+        await handler.flushPublication(readable)
+        expect(handler.latestPublications.get(readable).message).toBe('ON')
+        client.connected = false
+        client.emit('offline')
+        // Advance wall time only, simulating a suspended event loop: the store's
+        // expiry callback has not executed and the retained cache still says ON.
+        jest.setSystemTime(Date.now() + 60001)
+        expect(handler.latestPublications.get(readable).message).toBe('ON')
+        const before = client.publish.mock.calls.length
+        client.connected = true
+        client.emit('connect')
+        await jest.advanceTimersByTimeAsync(0)
+        await handler.flushPublication(readable)
+        const replay = client.publish.mock.calls.slice(before).filter(([topic]) => topic === readable)
+        expect(replay.map(([, value]) => value)).toEqual(['UNKNOWN'])
+        expect(JSON.parse(handler.latestPublications.get(`${p.base}/points/0007/state`).message).valid).toBe(false)
+        expect(handler.latestPublications.get(`${p.base}/inputs/0007/state`).message).toBe('UNKNOWN')
+        expect(handler.latestPublications.get(`${p.base}/inputs/0007/valid`).message).toBe('false')
+        fresh()
+        p.snapshot(d, store, true)
+        await handler.flushPublication(readable)
+        expect(handler.latestPublications.get(readable).message).toBe('ON')
+    } finally {
+        p.close()
+        store.close()
+        await handler.close()
+    }
+})
+
+it('AP12 never replays a stale or reset general alarm after a delayed callback or reconnect', async () => {
+    const {default: Telenot} = await import('../src/services/telenot/TelenotService.mjs')
+    const {encodeFrame} = await import('../src/services/native/Protocol.mjs')
+    await start()
+    const panel = new Telenot(logger, handler)
+    panel.socketManager.createConnection = jest.fn()
+    panel.socketManager.getConnectionStatus = () => true
+    panel.socketManager.sendData = jest.fn().mockResolvedValue()
+    panel.socketManager.closeConnection = jest.fn().mockResolvedValue()
+    try {
+        await panel.init()
+        await jest.advanceTimersByTimeAsync(1001)
+        const topic = config.Connection.mqttConfig.stateTopic
+        await handler.flushPublication(topic)
+        let oldCallback
+        const publish = client.publish.getMockImplementation()
+        client.publish.mockImplementation((t, message, options, callback) => {
+            if (t === topic && message === 'armed_home' && !oldCallback) oldCallback = callback
+            else publish(t, message, options, callback)
+        })
+        const home = encodeFrame([0x73, 2, 5, 0x24, 0, 5, 0x30, 2, 0xfd])
+        await panel.socketHandler.handleData(home)
+        await jest.advanceTimersByTimeAsync(1)
+        expect(oldCallback).toBeDefined()
+        client.connected = false
+        client.emit('offline')
+        // Simulate event-loop suspension: no expiry timer has run before connect.
+        jest.setSystemTime(Date.now() + 60001)
+        const count = client.publish.mock.calls.length
+        client.connected = true
+        client.emit('connect')
+        await handler.flushPublication(topic)
+        oldCallback()
+        expect(client.publish.mock.calls.slice(count).filter(([t]) => t === topic).map(([, value]) => value))
+            .toEqual([Buffer.alloc(0)])
+        await panel.socketHandler.handleData(home)
+        await jest.advanceTimersByTimeAsync(1)
+        await handler.flushPublication(topic)
+        expect(handler.latestPublications.get(topic).message).toBe('armed_home')
+        panel.socketHandler.resetConnection()
+        await handler.flushPublication(topic)
+        expect(handler.latestPublications.get(topic).message).toEqual(Buffer.alloc(0))
+    } finally {
+        await panel.close()
+        await handler.close()
+    }
+})
+
+it('AP12 preserves bounded latest-value coalescing under a large native update burst', async () => {
+    await start()
+    await handler.flushPublication(`${config.Connection.mqttConfig.publishTopic}/status`)
+    const topic = `${config.Connection.mqttConfig.publishTopic}/native/inputs/0000/state`
+    let release
+    client.publish.mockImplementationOnce((topic, message, options, callback) => {release = callback})
+    const options = {retain: true, qos: 1, payloadFormat: 'scalar'}
+    handler.queuePublish(topic, 'ON', options)
+    for (let i = 0; i < 10000; i++) handler.queuePublish(topic, i % 2 ? 'ON' : 'OFF', options)
+    handler.queuePublish(topic, 'UNKNOWN', options)
+    expect(handler.latestPublications.size).toBe(2) // Availability and one point.
+    expect(handler.mqttPublisher.pending.size).toBe(1)
+    expect(client.publish.mock.calls.filter(([t]) => t === topic)).toHaveLength(1)
+    release()
+    await handler.flushPublication(topic)
+    expect(client.publish.mock.calls.filter(([t]) => t === topic).map(([, message]) => message))
+        .toEqual(['ON', 'UNKNOWN'])
+    expect(handler.mqttPublisher.pending.size).toBe(0)
+    await handler.close()
+})
+
+it('F1 rejects retained command replays before every listener across reconnect, but preserves live commands', async () => {
+    await start()
+    const command = jest.fn()
+    const listener = jest.fn()
+    handler.setTelenotInstance({commandHandler: {handleCommand: command}})
+    handler.onMessage(listener)
+    const topic = config.Connection.mqttConfig.commandTopic
+    for (let connection = 0; connection < 3; connection++) {
+        for (const payload of ['DISARM', 'ARM_HOME', 'ARM_AWAY', 'ARM_NIGHT', 'RESET']) {
+            client.emit('message', topic, Buffer.from(payload), {retain: true})
+        }
+        expect(command).toHaveBeenCalledTimes(connection)
+        expect(listener).toHaveBeenCalledTimes(connection)
+        client.emit('message', topic, Buffer.from('ARM_NIGHT'), {retain: false})
+        expect(command).toHaveBeenCalledTimes(connection + 1)
+        client.connected = false; client.emit('offline')
+        client.connected = true; client.emit('connect')
+    }
+    await handler.close()
+})
+
+it('F4 retries an unchanged retained value while connected, then cancels old retries on reset/close', async () => {
+    await start()
+    const topic = 'anonymous/native/inputs/0000/state'
+    const original = client.publish.getMockImplementation()
+    let failures = 2
+    client.publish.mockImplementation((t, message, options, callback) => {
+        if (t === topic && failures-- > 0) callback(new Error('temporary'))
+        else original(t, message, options, callback)
+    })
+    handler.queuePublish(topic, 'ON', {qos: 1, retain: true, payloadFormat: 'scalar'})
+    await jest.advanceTimersByTimeAsync(1)
+    expect(handler.retryTopics.size).toBe(1)
+    await jest.advanceTimersByTimeAsync(3000)
+    expect(handler.latestPublications.get(topic).published).toBe(handler.latestPublications.get(topic).version)
+    expect(client.publish.mock.calls.filter(([t]) => t === topic)).toHaveLength(3)
+    failures = 100
+    handler.queuePublish(topic, 'OFF', {qos: 1, retain: true, payloadFormat: 'scalar'})
+    await jest.advanceTimersByTimeAsync(1)
+    handler.forgetPublications(topic, true)
+    const count = client.publish.mock.calls.length
+    await jest.advanceTimersByTimeAsync(60000)
+    expect(client.publish.mock.calls.length).toBe(count)
+    await handler.close()
+    expect(handler.retryTimer).toBeNull()
+    expect(handler.retryTopics.size).toBe(0)
+})
+
+it('F4 transaction-owned failures never inherit generic retries or reconnect replay', async () => {
+    await start()
+    const topic = 'anonymous/native/old/state'
+    client.publish.mockImplementationOnce((t, message, options, callback) => callback(new Error('temporary')))
+    await expect(handler.publish(topic, Buffer.alloc(0), {qos: 1, retain: true}, {retry: false})).rejects.toThrow('temporary')
+    expect(handler.retryTopics.has(topic)).toBe(false)
+    const before = client.publish.mock.calls.length
+    client.connected = false; client.emit('offline')
+    client.connected = true; client.emit('connect')
+    await jest.advanceTimersByTimeAsync(30001)
+    expect(client.publish.mock.calls.slice(before).some(([t]) => t === topic)).toBe(false)
+    handler.queuePublish(topic, 'UNKNOWN', {qos: 1, retain: true, payloadFormat: 'scalar'})
+    await handler.flushPublication(topic)
+    expect(handler.latestPublications.get(topic).message).toBe('UNKNOWN')
+    await handler.close()
+})
+
+it('F4 a failed tombstone cannot delete a path after collection proof is withdrawn or suppress UNKNOWN repair', async () => {
+    const {default: Publisher} = await import('../src/services/native/NativePublisher.mjs')
+    const {default: Discovery} = await import('../src/services/native/Discovery.mjs')
+    const {default: Store} = await import('../src/services/native/AddressStateStore.mjs')
+    await start()
+    const p = new Publisher(handler, 'anonymous'); const d = new Discovery(); const store = new Store()
+    const topic = `${p.base}/Lesbar/Meldegruppen/Old__0007`
+    const original = client.publish.getMockImplementation()
+    let failed = false
+    client.publish.mockImplementation((t, value, options, callback) => {
+        if (t === topic && Buffer.isBuffer(value) && !failed) {failed = true; callback(new Error('temporary'))}
+        else original(t, value, options, callback)
+    })
+    try {
+        p.start()
+        p.readPrior(JSON.stringify({schema: 1, panel: 'complex400', scope: p.base,
+            points: [{address: 7, addressHex: '0007', ext: 0x71, device: 0}],
+            readablePoints: [{address: 7, group: 'inputs', outcome: 'known', token: 'Old__0007'}]}))
+        d.occupancy.ingest({occupancy: true, device: 0, address: 0, ext: 0x71, bits: Buffer.from([255])})
+        d.finishOccupancy(); d.phase = 'complete'; p.snapshot(d, store, true)
+        for (let n = 0; n < 30; n++) {await Promise.resolve(); if (p.cleaning) await p.cleaning}
+        expect(failed).toBe(true)
+        expect(handler.retryTopics.has(topic)).toBe(false)
+        expect(p.inventory.cleanupAddresses).toContain(7)
+        // The proof changes before the next coalesced snapshot/retry executes.
+        d.occupancy.closed = false; d.phase = 'occupancy'
+        const before = client.publish.mock.calls.length
+        client.connected = false; client.emit('offline')
+        client.connected = true; client.emit('connect')
+        for (let n = 0; n < 30; n++) {await Promise.resolve(); if (p.cleaning) await p.cleaning}
+        await jest.advanceTimersByTimeAsync(2001)
+        expect(client.publish.mock.calls.slice(before).filter(([t]) => t === topic).every(([, value]) => value === 'UNKNOWN')).toBe(true)
+        expect(handler.latestPublications.get(topic).message).toBe('UNKNOWN')
+        expect(p.inventory.cleanupAddresses).toContain(7)
+    } finally {
+        p.close(); store.close(); await handler.close()
+    }
 })

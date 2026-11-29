@@ -1,6 +1,6 @@
-import { jest, describe, it, expect, beforeEach } from '@jest/globals'
+import { jest, describe, it, expect, beforeEach, afterEach } from '@jest/globals'
 import Telenot from '../src/services/telenot/TelenotService.mjs'
-import config from '../src/config/config.mjs'
+import config from '../src/config.mjs'
 
 describe('TelenotService', () => {
     let telenot
@@ -32,7 +32,6 @@ describe('TelenotService', () => {
         }
 
         mockStateManager = {
-            handleStateChange: jest.fn(),
             publishAlarmState: jest.fn().mockResolvedValue(),
             determineAlarmState: jest.fn(),
         }
@@ -63,7 +62,11 @@ describe('TelenotService', () => {
         telenot.commandHandler = mockCommandHandler
         telenot.socketManager = mockSocketManager
         telenot.socketHandler = mockSocketHandler
+        telenot.native.coordinator.transport = mockSocketManager
+        telenot.native.start = jest.fn()
     })
+
+    afterEach(() => { telenot.native.close(); jest.clearAllTimers() })
 
     // Initialization Tests
     describe('Initialization', () => {
@@ -286,20 +289,6 @@ describe('TelenotService', () => {
 
     // Hex Processing Tests
     describe('Hex Processing', () => {
-        it('should decode hex data and update state manager', () => {
-            const hex = '68606068730254240005000201234516'
-            const contentName = 'MELDEGRUPPEN'
-            telenot.stateManager.handleStateChange = jest.fn()
-
-            telenot.decodeHex(hex, contentName)
-            expect(telenot.stateManager.handleStateChange).toHaveBeenCalled()
-        })
-
-        it('should handle unknown content name', () => {
-            telenot.decodeHex('68606068730254240005000201234516', 'UNKNOWN')
-            expect(mockLogger.error).toHaveBeenCalledWith('Unknown content name: UNKNOWN')
-        })
-
         it('should create valid command message', () => {
             const result = telenot.createCommandMessage(1, 1320, 'E1')
             expect(result).toMatch(/^680909687301050200.*16$/)
@@ -329,10 +318,10 @@ describe('TelenotService', () => {
     })
 })
 
-it('F11 closes transport and stops state work before MQTT shutdown', async () => {
-    const logger = { info: jest.fn() }
-    const telenot = new Telenot(logger, { publish: jest.fn() })
-    const stop = jest.spyOn(telenot.stateManager.stateWork, 'stop')
+it('F11 closes transport and native work before MQTT shutdown', async () => {
+    const logger = { info: jest.fn(), warn: jest.fn(), error: jest.fn() }
+    const telenot = new Telenot(logger, { publish: jest.fn(), queuePublish: jest.fn(), forgetPublications: jest.fn() })
+    const stop = jest.spyOn(telenot.native, 'close')
     const closeFrames = jest.spyOn(telenot.socketHandler, 'close')
     const closeTransport = jest.spyOn(telenot.socketManager, 'closeConnection').mockResolvedValue()
     await telenot.close()

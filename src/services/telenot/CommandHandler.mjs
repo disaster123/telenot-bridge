@@ -73,18 +73,6 @@ class CommandHandler {
         }
     }
 
-    /**
-     * Adds a new command to the command map.
-     * @param {string} commandName - The name of the command.
-     * @param {function} commandFunction - The function to execute for this command.
-     * @throws {Error} If the command name already exists.
-     */
-    addCommand(commandName, commandFunction) {
-        if (this._commandMap[commandName]) {
-            throw new Error(`Command ${commandName} already exists`)
-        }
-        this._commandMap[commandName] = commandFunction
-    }
 }
 
 export default CommandHandler

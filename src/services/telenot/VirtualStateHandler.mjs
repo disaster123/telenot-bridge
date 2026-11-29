@@ -1,5 +1,5 @@
 /**
- * Create a virtual state "armed_night" for Telenot to be consumed by HomeAsssistant.
+ * Map virtual night mode to the existing MQTT alarm-state contract.
  */
 class VirtualStateHandler {
     /**

@@ -1,6 +1,6 @@
 import { jest, describe, it, expect, beforeEach, afterEach } from '@jest/globals'
 import MqttPublisher from '../src/services/mqtt/MqttPublisher.mjs'
-import config from '../src/config/config.mjs'
+import config from '../src/config.mjs'
 
 describe('MqttPublisher', () => {
     let mockClient, mockLogger, mqttPublisher
@@ -43,7 +43,8 @@ describe('MqttPublisher', () => {
                 { retain: true, qos: 0 },
                 expect.any(Function),
             )
-            expect(mockLogger.info).toHaveBeenCalledWith('Successfully published to test/topic')
+            expect(mockLogger.debug).toHaveBeenCalledWith('Successfully published to test/topic')
+            expect(mockLogger.info).not.toHaveBeenCalled()
         })
 
         it('should log and reject if not connected', async () => {
@@ -185,4 +186,49 @@ describe('MqttPublisher', () => {
             expect(mqttPublisher.isConnected()).toBe(false)
         })
     })
+})
+
+it('AP8 preserves true zero-byte retained deletions with JSON handling enabled', async () => {
+    const original = config.Connection.mqttConfig.use_json_payload
+    config.Connection.mqttConfig.use_json_payload = true
+    const client = {connected: true, publish: jest.fn((t, m, o, cb) => cb())}
+    const log = {debug: jest.fn(), info: jest.fn(), warn: jest.fn(), error: jest.fn()}
+    const publisher = new MqttPublisher(client, log)
+    await publisher.publish('root/native/points/0007/state', Buffer.alloc(0), {retain: true, qos: 1})
+    expect(client.publish.mock.calls[0][1]).toEqual(Buffer.alloc(0))
+    expect(log.warn).not.toHaveBeenCalled()
+    config.Connection.mqttConfig.use_json_payload = original
+})
+
+it('AP10 removes invalidated QoS1 packets from mqtt.js outgoing replay as well as pending promises', async () => {
+    const client = {connected: true, outgoing: {}, publish: jest.fn((t, m, o, cb) => {
+        client.outgoing[12] = {cb}
+    }), removeOutgoingMessage: jest.fn(id => {delete client.outgoing[id]})}
+    const log = {debug: jest.fn(), info: jest.fn(), warn: jest.fn(), error: jest.fn()}
+    const publisher = new MqttPublisher(client, log)
+    const pending = publisher.publish('root/native/points/0007/state', 'old', {qos: 1, retain: true})
+    const expected = expect(pending).rejects.toThrow('invalidated')
+    publisher.cancelPending(new Error('invalidated'), 'root/native/')
+    await expected
+    expect(client.removeOutgoingMessage).toHaveBeenCalledWith(12)
+    expect(client.outgoing).toEqual({})
+})
+
+it('AP13 exact cancellation preserves unrelated prefix-sharing publications', async () => {
+    const {mqttSupersededError} = await import('../src/services/mqtt/MqttPublisher.mjs')
+    const callbacks = new Map()
+    const client = {connected: true, publish: jest.fn((topic, value, options, cb) => callbacks.set(topic, cb))}
+    const logger = Object.fromEntries(['debug', 'info', 'error', 'warn'].map(k => [k, jest.fn()]))
+    const publisher = new MqttPublisher(client, logger)
+    const topic = 'root/native/Lesbar/Meldegruppen/Alt__0007'
+    const first = publisher.publish(topic, 'ON', {retain: true, qos: 1})
+    const expected = expect(first).rejects.toBe(mqttSupersededError)
+    const other = publisher.publish(`${topic}_other`, 'OFF', {retain: true, qos: 1})
+    publisher.cancelPending(mqttSupersededError, topic, true)
+    await expected
+    expect(publisher.pending.size).toBe(1)
+    callbacks.get(topic)()
+    callbacks.get(`${topic}_other`)()
+    await other
+    expect(logger.error).not.toHaveBeenCalled()
 })
