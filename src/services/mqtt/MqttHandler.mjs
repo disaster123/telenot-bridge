@@ -104,6 +104,7 @@ class MqttHandler {
                     entry.published = 0
                     entry.running = null
                     entry.queued = false
+                    if (entry.retry === false) { continue }
                     this.flushPublication(topic).catch(
                         (error) =>
                             error !== mqttShutdownError && error !== mqttSupersededError &&
@@ -262,16 +263,22 @@ class MqttHandler {
      * @param {string} topic - The topic to publish to.
      * @param {string|Buffer} message - The message to publish.
      * @param {Object} [options={}] - Optional MQTT publish options.
+     * @param {Object} [policy={}] - Retained publication retry policy.
+     * @param {boolean} [policy.retry=true] - Allow automatic retry and reconnect replay.
      * @returns {Promise<void>}
      */
-    publish(topic, message, options = {}) {
+    publish(topic, message, options = {}, {retry = true} = {}) {
         if (this.closing) {
             return Promise.reject(mqttShutdownError)
         }
         if (!options.retain) {
             return this.mqttPublisher.publish(topic, message, options)
         }
-        this.observePublication(topic, message, options)
+        const entry = this.observePublication(topic, message, options)
+        entry.retry = retry
+        if (!retry && this.retryTopics.delete(topic)) {
+            this.scheduleRetries()
+        }
         return this.flushPublication(topic)
     }
 
@@ -300,6 +307,7 @@ class MqttHandler {
             return
         }
         const entry = this.observePublication(topic, message, options)
+        entry.retry = true
         entry.onSuccess = onSuccess
         entry.onError = onError
         const epoch = this.connectionEpoch
@@ -358,7 +366,7 @@ class MqttHandler {
                     return
                 }
                 entry.running = null
-                if (failed && current() && this.isConnected()) {
+                if (failed && entry.retry !== false && current() && this.isConnected()) {
                     this.retryPublication(topic, entry)
                 }
                 if (!failed && current() && entry.published !== entry.version) {

@@ -40,7 +40,8 @@ export default class NativePublisher {
         }
         const topic = `${this.base}/${suffix}`
         const message = format === 'json' ? JSON.stringify(payload) : payload
-        if (this.last.get(topic) === message && !this.preparingReplay) {
+        const cached = this.mqtt.latestPublications?.get(topic)
+        if (this.last.get(topic) === message && !this.preparingReplay && (!cached || cached.message === message)) {
             return
         }
         this.last.set(topic, message)
@@ -49,7 +50,8 @@ export default class NativePublisher {
             options.payloadFormat = 'scalar'
         }
         if (this.preparingReplay) {
-            this.mqtt.observePublication(topic, message, options)
+            const entry = this.mqtt.observePublication(topic, message, options)
+            if (entry) { entry.retry = true } // Current state, never a transaction tombstone.
             return // Cache-only: the connection owner replays each topic once.
         }
         this.mqtt.queuePublish(topic, message, options, () => {},
@@ -254,6 +256,7 @@ export default class NativePublisher {
             this.recovery = null
             // Never replay an unrecovered inventory over broker cleanup knowledge.
             this.mqtt.forgetPublications(`${this.base}/inventory`, true)
+            this.last.delete(`${this.base}/inventory`)
             this.prepareReadableReplay()
         })
         this.receiveInventory = (topic, message, packet) => {
@@ -527,7 +530,7 @@ export default class NativePublisher {
         this.cleaning = (async () => {
             // Journal first. A rename also ACKs its replacement before clearing
             // old leaves. No cleanup operation can target outside validated paths.
-            await this.mqtt.publish(`${this.base}/inventory`, inventoryText, {qos: 1, retain: true})
+            await this.mqtt.publish(`${this.base}/inventory`, inventoryText, {qos: 1, retain: true}, {retry: false})
             if (!current()) {
                 return
             }
@@ -562,7 +565,7 @@ export default class NativePublisher {
                     // another valid name. Never cancel an unrelated publication.
                     this.mqtt.forgetPublications(`${this.base}/${suffix}`, true)
                 }
-                await this.mqtt.publish(`${this.base}/${suffix}`, Buffer.alloc(0), {qos: 1, retain: true})
+                await this.mqtt.publish(`${this.base}/${suffix}`, Buffer.alloc(0), {qos: 1, retain: true}, {retry: false})
             }
             if (!current() || ![...replacements.values()].every(replacementCurrent)) {
                 return
@@ -573,7 +576,7 @@ export default class NativePublisher {
                 pointProfiles: inventory.pointProfiles.filter(profile => !removedAddresses.has(profile.address)),
                 unscopedAddresses: inventory.unscopedAddresses.filter(address => !removedAddresses.has(address)) }
             const finalText = JSON.stringify(final)
-            await this.mqtt.publish(`${this.base}/inventory`, finalText, {qos: 1, retain: true})
+            await this.mqtt.publish(`${this.base}/inventory`, finalText, {qos: 1, retain: true}, {retry: false})
             if (current() && [...replacements.values()].every(replacementCurrent)) {
                 for (const address of removed) {
                     this.remembered.delete(address)

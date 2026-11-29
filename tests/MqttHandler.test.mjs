@@ -780,3 +780,59 @@ it('F4 retries an unchanged retained value while connected, then cancels old ret
     expect(handler.retryTimer).toBeNull()
     expect(handler.retryTopics.size).toBe(0)
 })
+
+it('F4 transaction-owned failures never inherit generic retries or reconnect replay', async () => {
+    await start()
+    const topic = 'anonymous/native/old/state'
+    client.publish.mockImplementationOnce((t, message, options, callback) => callback(new Error('temporary')))
+    await expect(handler.publish(topic, Buffer.alloc(0), {qos: 1, retain: true}, {retry: false})).rejects.toThrow('temporary')
+    expect(handler.retryTopics.has(topic)).toBe(false)
+    const before = client.publish.mock.calls.length
+    client.connected = false; client.emit('offline')
+    client.connected = true; client.emit('connect')
+    await jest.advanceTimersByTimeAsync(30001)
+    expect(client.publish.mock.calls.slice(before).some(([t]) => t === topic)).toBe(false)
+    handler.queuePublish(topic, 'UNKNOWN', {qos: 1, retain: true, payloadFormat: 'scalar'})
+    await handler.flushPublication(topic)
+    expect(handler.latestPublications.get(topic).message).toBe('UNKNOWN')
+    await handler.close()
+})
+
+it('F4 a failed tombstone cannot delete a path after collection proof is withdrawn or suppress UNKNOWN repair', async () => {
+    const {default: Publisher} = await import('../src/services/native/NativePublisher.mjs')
+    const {default: Discovery} = await import('../src/services/native/Discovery.mjs')
+    const {default: Store} = await import('../src/services/native/AddressStateStore.mjs')
+    await start()
+    const p = new Publisher(handler, 'anonymous'); const d = new Discovery(); const store = new Store()
+    const topic = `${p.base}/Lesbar/Meldegruppen/Old__0007`
+    const original = client.publish.getMockImplementation()
+    let failed = false
+    client.publish.mockImplementation((t, value, options, callback) => {
+        if (t === topic && Buffer.isBuffer(value) && !failed) {failed = true; callback(new Error('temporary'))}
+        else original(t, value, options, callback)
+    })
+    try {
+        p.start()
+        p.readPrior(JSON.stringify({schema: 1, panel: 'complex400', scope: p.base,
+            points: [{address: 7, addressHex: '0007', ext: 0x71, device: 0}],
+            readablePoints: [{address: 7, group: 'inputs', outcome: 'known', token: 'Old__0007'}]}))
+        d.occupancy.ingest({occupancy: true, device: 0, address: 0, ext: 0x71, bits: Buffer.from([255])})
+        d.finishOccupancy(); d.phase = 'complete'; p.snapshot(d, store, true)
+        for (let n = 0; n < 30; n++) {await Promise.resolve(); if (p.cleaning) await p.cleaning}
+        expect(failed).toBe(true)
+        expect(handler.retryTopics.has(topic)).toBe(false)
+        expect(p.inventory.cleanupAddresses).toContain(7)
+        // The proof changes before the next coalesced snapshot/retry executes.
+        d.occupancy.closed = false; d.phase = 'occupancy'
+        const before = client.publish.mock.calls.length
+        client.connected = false; client.emit('offline')
+        client.connected = true; client.emit('connect')
+        for (let n = 0; n < 30; n++) {await Promise.resolve(); if (p.cleaning) await p.cleaning}
+        await jest.advanceTimersByTimeAsync(2001)
+        expect(client.publish.mock.calls.slice(before).filter(([t]) => t === topic).every(([, value]) => value === 'UNKNOWN')).toBe(true)
+        expect(handler.latestPublications.get(topic).message).toBe('UNKNOWN')
+        expect(p.inventory.cleanupAddresses).toContain(7)
+    } finally {
+        p.close(); store.close(); await handler.close()
+    }
+})
