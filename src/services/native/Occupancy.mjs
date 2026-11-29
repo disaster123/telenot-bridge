@@ -24,7 +24,8 @@ export default class Occupancy {
         this.coverage = new Map([[0x71, new Map()], [0x72, new Map()]])
         this.returned = new Map([[0x71, new Set()], [0x72, new Set()]])
         this.points = new Map()
-        this.conflicted = false
+        this.freshConflicted = false
+        this.historicalOverlaps = new Set()
         this.closed = false
         this.version = 0
         this.received = new Set()
@@ -37,7 +38,7 @@ export default class Occupancy {
             return false
         }
         if (block.device !== 0) {
-            this.conflicted = true
+            this.freshConflicted = true
             this.diagnose('unsupported-occupancy-device')
             eachBit(block, address => {
                 this.unsupported.get(block.ext)?.add(address)
@@ -55,14 +56,14 @@ export default class Occupancy {
             this.returned.get(block.ext).add(address)
             if (block.ext === 0x72 && (address < 0x500 || address >= 0x780)) {
                 if (!rawBit) {
-                    this.conflicted = true
+                    this.freshConflicted = true
                     this.diagnose('unsupported-output-address')
                 }
                 return
             }
             const previous = coverage.get(address)
             if (previous !== undefined && previous !== rawBit) {
-                this.conflicted = true
+                this.freshConflicted = true
                 this.diagnose('inconsistent-occupancy')
                 this.conflicts.get(block.ext).add(address)
             }
@@ -70,7 +71,7 @@ export default class Occupancy {
             if (!rawBit) {
                 const existing = this.points.get(address)
                 if (existing && existing.ext !== block.ext) {
-                    this.conflicted = true
+                    this.freshConflicted = true
                     existing.kind = 'unsupported_overlap'
                     this.conflicts.get(0x71).add(address)
                     this.conflicts.get(0x72).add(address)
@@ -99,7 +100,7 @@ export default class Occupancy {
 
     isConflicted(address, ext) {
         return this.conflicts.get(ext)?.has(address) || this.unsupported.get(ext)?.has(address) ||
-            this.points.get(address)?.kind === 'unsupported_overlap'
+            this.historicalOverlaps.has(address)
     }
 
     unoccupied(address, ext) {
@@ -107,8 +108,8 @@ export default class Occupancy {
     }
 
     carryForward(previousPoints) {
-        // Merge active point knowledge only. Coverage, conflicts and authority
-        // still describe the fresh collection.
+        // Keep historical ambiguity separate from fresh contradictions so the
+        // next independent collection can resolve either namespace.
         for (const prior of previousPoints.values()) {
             const {address} = prior
             const fresh = this.points.get(address)
@@ -120,10 +121,20 @@ export default class Occupancy {
             const ext = fresh?.ext ?? surviving[0]
             const overlap = surviving.some(namespace => namespace !== ext)
             const point = fresh ?? {...prior, ext, kind: pointKind(address, ext)}
-            if (overlap) { point.kind = 'unsupported_overlap' }
+            if (overlap) {
+                this.historicalOverlaps.add(address)
+                point.kind = 'unsupported_overlap'
+            }
             if (overlap || this.isConflicted(address, ext)) { this.invalidatePoint(point) }
             this.points.set(address, point)
         }
+        if (this.historicalOverlaps.size) {
+            this.diagnose(`carried-occupancy-overlap count=${this.historicalOverlaps.size}`)
+        }
+    }
+
+    get conflicted() {
+        return this.freshConflicted || this.historicalOverlaps.size > 0
     }
 
     get authoritative() {
