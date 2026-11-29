@@ -120,3 +120,32 @@ Wire-level proof/conflict tests use actual complete anonymous blocks, covering
 positive/negative partial proof, unobserved bits, namespace replacement, ambiguous
 old JSON, sticky contradictions, metadata/state masking, alarm suppression,
 non-stalling gate and interrupted/reset cleanup.
+
+## F5: bounded acquisition recovery
+
+Only a genuinely missing supported occupancy namespace or a conflicted collection
+schedules automatic recovery. Receiving both coherent namespaces is successful
+acquisition even with incomplete theoretical address-space coverage; ordinary blank
+names or the stable four text timeouts do not trigger rescans. There are at most
+two recovery collections after the initial one, scheduled at 30 then 60 seconds
+backoff, each with the existing three-attempt maximum (nine occupancy requests per
+panel generation in the worst failed case). `attempts` remains the current bounded
+collection's counter; count-only recovery diagnostics identify the recovery round.
+After exhaustion the safe partial inventory remains and no more automatic requests
+are sent until panel/transport generation reset.
+
+Recovery is driven by genuine polls, with no new polling timer. Pending deadlines
+and control preemption still progress. Automatic recovery must pass the existing
+real-status refresh/age gate; it cannot bypass a paused three-name batch or control
+barrier. If cyclic coverage never returns, the safe pause is deliberate and visibly
+diagnosed, not an unbounded degraded retry. Controls remain available.
+
+A recovery collects independently fresh occupancy in a bounded candidate, keeping
+the old point set and current cyclic observations during collection. Old absence
+proof is disabled immediately. Only after collection closes does the new evidence
+replace it. Unobserved old paths are invalidated/journaled, not guessed absent.
+Conflicts cannot be erased by duplicate records in the old collection. Safe final
+names at the same still-occupied protocol address/kind may carry within this panel
+generation; conflicted metadata is never carried. Text attempts remain bounded and
+stable final timeouts are not re-queried. A panel/transport reset cancels candidates,
+backoff and pending work; MQTT-only reconnect does not restart acquisition/gates.

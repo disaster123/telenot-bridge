@@ -15,6 +15,10 @@ export default class Discovery {
         this.occupancy = new Occupancy(this.diagnose)
         this.phase = 'occupancy'
         this.attempts = 0
+        this.totalAttempts = 0
+        this.recoveryRound = 0
+        this.recoveryAt = null
+        this.candidate = null
         this.pending = null
         this.notBefore = 0
         this.names = []
@@ -27,22 +31,44 @@ export default class Discovery {
         return this.occupancy.points
     }
 
-    finishOccupancy() {
+    finishOccupancy(now = Date.now()) {
+        if (this.candidate) {
+            const previous = this.points
+            this.occupancy = this.candidate
+            this.candidate = null
+            for (const point of this.points.values()) {
+                const prior = previous.get(point.address)
+                if (!point.occupancyConflict && point.kind !== 'unsupported_overlap' && prior &&
+                    !prior.occupancyConflict && prior.kind === point.kind && prior.ext === point.ext &&
+                    ['known', 'blank', 'timeout', 'error'].includes(prior.nameStatus)) {
+                    for (const field of ['name', 'nameStatus', 'rawName', 'areas', 'mb', 'areaDevice']) {
+                        if (prior[field] !== undefined) { point[field] = prior[field] }
+                    }
+                }
+            }
+        }
         this.occupancy.closed = true
+        const incomplete = this.occupancy.received.size !== 2 || this.occupancy.conflicted
+        this.recoveryAt = incomplete && this.recoveryRound < 2 ? now + 30000 * (this.recoveryRound + 1) : null
+        if (incomplete) {
+            this.diagnose(this.recoveryAt === null ? 'occupancy-recovery-exhausted: safe partial inventory retained' :
+                `occupancy-recovery-scheduled round=${this.recoveryRound + 1} backoff_ms=${30000 * (this.recoveryRound + 1)}`)
+        }
         this.phase = 'names'
-        this.names = [...this.points.values()].filter(point => !point.occupancyConflict && point.kind !== 'unsupported_overlap').map(point => point.address).sort((a, b) => a - b)
+        this.names = [...this.points.values()].filter(point => !point.occupancyConflict && point.kind !== 'unsupported_overlap' && point.nameStatus === 'pending').map(point => point.address).sort((a, b) => a - b)
         this.changed()
     }
 
     advance(now) {
+        const collection = this.candidate ?? this.occupancy
         const occupancyReady = this.pending?.kind === 'occupancy' && !this.pending.aborted &&
-            this.pending.seen.size === 2 && !this.occupancy.conflicted &&
+            this.pending.seen.size === 2 && !collection.conflicted &&
             now - this.pending.lastBlockAt >= 4000
         if (this.pending && (occupancyReady || now >= this.pending.deadline)) {
             const expired = this.pending
             this.pending = null
             if (expired.kind === 'occupancy' && (occupancyReady || this.attempts >= 3)) {
-                this.finishOccupancy()
+                this.finishOccupancy(now)
             } else if (expired.kind === 'text' && this.nameAttempts.get(expired.address) >= 2) {
                 this.points.get(expired.address).nameStatus = 'timeout'
                 this.errorCounts.timeouts++
@@ -51,6 +77,18 @@ export default class Discovery {
             }
             // Bounded backoff is driven by genuine polls, never a wire polling timer.
             this.notBefore = now + 250
+        }
+        if (!this.pending && this.recoveryAt !== null && now >= this.recoveryAt) {
+            this.recoveryRound++
+            this.recoveryAt = null
+            this.candidate = new Occupancy(this.diagnose)
+            // Keep current observations and the prior point set during collection,
+            // but freeze all absence work until independently fresh evidence closes.
+            this.occupancy.closed = false
+            this.phase = 'occupancy'
+            this.attempts = 0
+            this.diagnose(`occupancy-recovery-started round=${this.recoveryRound}`)
+            this.changed()
         }
         if (!this.pending && this.phase === 'names' && !this.names.length) {
             this.phase = 'complete'
@@ -65,6 +103,7 @@ export default class Discovery {
         }
         if (this.phase === 'occupancy') {
             this.attempts++
+            this.totalAttempts++
             this.pending = { kind: 'occupancy', generation: this.generation, deadline: now + 4000,
                 maxDeadline: now + 12000, seen: new Set(), lastBlockAt: null }
             this.changed()
@@ -78,6 +117,12 @@ export default class Discovery {
         }
         if ((this.points.get(address).kind === 'unsupported_overlap' || this.points.get(address).occupancyConflict)) {
             this.points.get(address).nameStatus = 'unsupported'
+            this.names.shift()
+            this.changed()
+            return null
+        }
+        if ((this.nameAttempts.get(address) ?? 0) >= 2) {
+            this.points.get(address).nameStatus = 'timeout'
             this.names.shift()
             this.changed()
             return null
@@ -133,7 +178,7 @@ export default class Discovery {
         if (this.pending.kind === 'occupancy') {
             for (const record of packet.records) {
                 if (record.kind === 'block' && record.occupancy) {
-                    const accepted = this.occupancy.ingest(record)
+                    const accepted = (this.candidate ?? this.occupancy).ingest(record)
                     if (accepted) {
                         this.pending.seen.add(record.ext)
                         this.pending.lastBlockAt = now

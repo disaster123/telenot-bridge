@@ -91,7 +91,7 @@ export default class NameTrafficGate {
     }
 
     observe(discovery, now = Date.now()) {
-        if (discovery.phase === 'occupancy') {
+        if (discovery.phase === 'occupancy' && !discovery.recoveryRound) {
             return
         }
         if (discovery.phase === 'complete' && !this.batch) {
@@ -100,7 +100,7 @@ export default class NameTrafficGate {
             return
         }
         let coverage = this.coverage(discovery, now)
-        if (!this.waiting && !coverage.ready && discovery.phase === 'names') {
+        if (!this.waiting && !coverage.ready && (discovery.phase === 'names' || discovery.recoveryRound && discovery.phase === 'occupancy')) {
             // If no query is in this batch, require a new complete refresh, not
             // merely a heartbeat or a single repaired stale address.
             if (!this.batch) {
@@ -139,8 +139,8 @@ export default class NameTrafficGate {
 
     allow(discovery, now) {
         this.observe(discovery, now)
-        if (discovery.phase !== 'names') {
-            return true // Occupancy bootstrap stays bounded by its existing limits.
+        if (discovery.phase !== 'names' && !(discovery.recoveryRound && discovery.phase === 'occupancy')) {
+            return true // Initial occupancy bootstrap stays bounded by existing limits.
         }
         if (discovery.pending || now < discovery.notBefore) {
             return false
