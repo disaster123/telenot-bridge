@@ -33,12 +33,15 @@ jobs:
                   restore-keys: |
                       ${{ runner.os }}-yarn-
 
-            - name: Setup configuration
-              run: mv src/config-example src/config
-
             - name: Install dependencies
               run: yarn install --frozen-lockfile
 
             - name: Run Jest tests
-              run: yarn test
+              run: yarn test --runInBand
               continue-on-error: false
+
+            - name: Lint source
+              run: yarn lint
+
+            - name: Check whitespace
+              run: git diff --check

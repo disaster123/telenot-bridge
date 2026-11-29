@@ -1,31 +1,16 @@
 services:
     telenot:
         container_name: telenot-bridge
-        image: ghcr.io/carhensi/telenot-bridge:latest
-        restart: unless-stopped
-        environment:
-            - LOGLEVEL=${LOGLEVEL}
-            - MQTTHOST=${MQTTHOST}
-            - MQTTPORT=${MQTTPORT}
-            - MQTTUSER=${MQTTUSER}
-            - MQTTPASSWORD=${MQTTPASSWORD}
-            - TELNETHOST=${TELNETHOST}
-            - TELNETPORT=${TELNETPORT}
-            - SERIAL_TTY_PATH=${SERIAL_TTY_PATH}
-            - SERIAL_BAUDRATE=${SERIAL_BAUDRATE}
-            - DISCOVER=${DISCOVER}
-            - PUBLISHTOPIC=${PUBLISHTOPIC}
-            - STATETOPIC=${STATETOPIC}
-            - COMMANDTOPIC=${COMMANDTOPIC}
-            - USE_JSON_PAYLOAD=${USE_JSON_PAYLOAD}
-            - HOMEASSISTANT_AUTODISCOVERY=${HOMEASSISTANT_AUTODISCOVERY}
-            - TZ=${TZ}
+        image: telenot-bridge:local
         build:
             context: .
             dockerfile: Dockerfile
+        restart: unless-stopped
+        env_file:
+            - .env
+        # Serial example: keep your existing host by-id path and numeric GID.
+        # For TCP, remove devices/group_add and leave SERIAL_TTY_PATH empty.
         devices:
-            - /dev/ttyS0:/dev/ttyS0
+            - "${SERIAL_DEVICE_HOST:?Set SERIAL_DEVICE_HOST to your host by-id device}:/dev/ttyTelenot"
         group_add:
-            - telenot
-        volumes:
-            - .:/usr/src/app
+            - "20"

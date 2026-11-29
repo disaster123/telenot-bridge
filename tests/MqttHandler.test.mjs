@@ -700,3 +700,24 @@ it('AP12 never replays a stale or reset general alarm after a delayed callback o
         await handler.close()
     }
 })
+
+it('AP12 preserves bounded latest-value coalescing under a large native update burst', async () => {
+    await start()
+    await handler.flushPublication(`${config.Connection.mqttConfig.publishTopic}/status`)
+    const topic = `${config.Connection.mqttConfig.publishTopic}/native/inputs/0000/state`
+    let release
+    client.publish.mockImplementationOnce((topic, message, options, callback) => {release = callback})
+    const options = {retain: true, qos: 1, payloadFormat: 'scalar'}
+    handler.queuePublish(topic, 'ON', options)
+    for (let i = 0; i < 10000; i++) handler.queuePublish(topic, i % 2 ? 'ON' : 'OFF', options)
+    handler.queuePublish(topic, 'UNKNOWN', options)
+    expect(handler.latestPublications.size).toBe(2) // Availability and one point.
+    expect(handler.mqttPublisher.pending.size).toBe(1)
+    expect(client.publish.mock.calls.filter(([t]) => t === topic)).toHaveLength(1)
+    release()
+    await handler.flushPublication(topic)
+    expect(client.publish.mock.calls.filter(([t]) => t === topic).map(([, message]) => message))
+        .toEqual(['ON', 'UNKNOWN'])
+    expect(handler.mqttPublisher.pending.size).toBe(0)
+    await handler.close()
+})

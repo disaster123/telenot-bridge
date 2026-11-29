@@ -1,23 +1,17 @@
 # Native complex 400 discovery
 
 Native discovery reads occupancy, panel names and current cyclic status directly
-from the GMS stream. It requires no static sensor addresses. Enable it with
-`NATIVE_DISCOVERY=true`; it is disabled by default. `DISCOVER` still controls the
-existing discovery logging, and `HOMEASSISTANT_AUTODISCOVERY` still controls the
-existing static Home Assistant discovery. Neither flag enables native discovery.
+from GMS and is always enabled. No static addresses or local JS configuration are
+needed. Configure existing MQTT and serial/TCP environment variables in root `.env`
+or the process environment. A nonempty `SERIAL_TTY_PATH` selects serial; otherwise
+TCP is used. Technical JSON/scalars and the German readable projection are emitted
+in parallel, with no new control path.
 
-Existing installations can keep their configuration and enable the new flag.
-Static sensor topics, payloads, Home Assistant definitions, alarm/control topics
-and virtual night mode remain supported. Keep legacy configuration during the
-hardware verification and migration period. No legacy configuration is removed.
-Native discovery does not create Home Assistant entities or enable output control.
-
-For a new native-only installation, copy `src/config-example/native-config.mjs`
-to `src/config/config.mjs` and configure the existing MQTT and serial/TCP environment
-variables. This example has no location imports or `Telenot` section. Export
-`NATIVE_DISCOVERY=true` in the process environment before starting. The normal
-configuration example also exposes `NativeDiscovery`. A configured serial path
-selects serial; otherwise the existing TCP converter transport is used.
+AP12 removes static sensor management and Home Assistant autodiscovery. Old flags
+are silently ignored, including `NATIVE_DISCOVERY=false`. Existing installations
+must follow [AP12 migration](AP12-MIGRATION.md) before production cutover. No old
+static/HA retained topics are automatically deleted. Controls and virtual night
+mode remain; the native MQTT contract and conservative deletion gate are unchanged.
 
 ## Wire behavior
 
@@ -85,17 +79,17 @@ scan progress. Newly occupied points immediately use the latest observed value,
 even before their name is known. Missing/expired coverage yields `state: null`,
 `rawBit: null`, `active: null`, `valid: false`. Each address has its own coverage
 deadline and generation. One address's traffic cannot keep another address fresh.
-The configured `Connection.panelTrafficTimeoutMs` (default 60000) also bounds
+The configured `PANEL_TRAFFIC_TIMEOUT_MS` (default 60000) also bounds
 per-address freshness. No historical event reconstruction is attempted.
 
-Without static alarm mappings, the existing alarm state topic is derived only
-from verified area-1 cyclic output bits: 0x0530 disarmed, 0x0531 home, 0x0532 away,
+The existing alarm state topic is derived only from verified area-1 cyclic output bits: 0x0530 disarmed, 0x0531 home, 0x0532 away,
 0x0533 alarm. Alarm takes priority; otherwise exactly one mode must be active.
 Missing/conflicting coverage leaves the alarm state unknown internally. The
-existing scalar topic is not assigned a fabricated default; use availability
+existing scalar topic is cleared with a true zero-byte retained QoS1 payload;
+consumers must treat an empty/absent value as unknown, and use availability
 and native validity. Home mode still maps through virtual night mode, and a
-verified disarmed state resets virtual mode. Static alarm mappings retain their
-existing behavior. Readiness addresses 0x0535/0x0536 are ordinary discovered points;
+verified disarmed state resets virtual mode. Readiness addresses 0x0535/0x0536
+are ordinary discovered points;
 no multi-area stride or semantics are inferred, and controls keep their existing
 addressing and authorization behavior.
 
@@ -181,8 +175,10 @@ namespace/device representations beyond the public fixtures, and multi-area stat
 need real captures. GMS has no transaction or generation ID: a very late identical
 reply for the same address after a new request cannot be distinguished on the wire.
 Pending address checks, generation invalidation and the quiet window reject known
-stale cases but do not invent an unavailable protocol identity. Keep the legacy
-mapping until the actual installation and migration have been verified.
+stale cases but do not invent an unavailable protocol identity. The user reports
+a full F23 run with 147 valid points and maximum gap 22.505 s; this is installation-
+specific evidence, not a universal bound or independent agent hardware test.
+AP13 appearance and AP12 cutover checks remain pending.
 
 ## F16 coverage evidence
 
@@ -220,7 +216,7 @@ counts, repeated replies, name-query success, or the output address window alone
 
 ## F17 ioBroker scalar topics
 
-The existing JSON point topics and legacy topics remain unchanged. In parallel,
+The existing JSON point topics remain unchanged. In parallel,
 native discovery publishes retained QoS1 UTF-8 scalar fields under
 `<publishTopic>/native/<group>/XXXX/<field>`. `XXXX` is the same uppercase four-digit
 point address used by JSON. No name becomes part of a topic, no manual mapping is
@@ -288,31 +284,21 @@ do not resolve an ambiguous query/control transaction or change retry behavior.
 
 ## F19 publication log levels
 
-Individual successful MQTT publications (including legacy publication helpers and
-per-entity HA publication detail) log at `debug`. Genuine publication errors remain
-errors. Connection changes, controls, HA batch summaries and native scan phase
-summaries remain at `info`. `Native scan:` logs once per phase/generation with
-attempts, point/name/validity counts and accepted coverage counts; it does not
-include panel names or per-point state values. Normal cyclic traffic does not
-repeat an unchanged phase summary. `Native scan invalidated:` records restart,
-transport or liveness invalidation reasons.
+Individual successful MQTT publications log at `debug`; genuine failures remain
+errors. Connection changes, controls and scan/gate transitions remain at `info`.
+`Native scan:` logs once per phase/generation with counts only. Completed cyclic
+traffic does not repeat info summaries. The [hardware checklist](HARDWARE-CHECKLIST.md)
+contains count-only diagnostic commands.
 
-The pending [F20 hardware checklist](HARDWARE-CHECKLIST.md) gives local state,
-restart/reconnect, ioBroker, logging and coverage-evidence checks. It has not been
-performed by the implementation agent; AP12 static-management removal remains
-outside this change.
+## F21 typed record routing (sole path after AP12)
 
-## F21 mixed native/legacy routing
-
-With native mode enabled, validated records are routed individually. Recognized
-occupancy, name, time, identification, query and error records do not enter the
-legacy hex classifier and therefore do not produce raw `INVALID` / `Unknown
-Message Type` logs. Unknown record types, malformed typed records and unsupported
-namespaces remain diagnosed without dumping a mixed frame's names or state bytes.
-Cyclic input/output records still reach configured legacy mappings, including when
-they follow native responses or unknown records in the same frame. Split cyclic
-blocks translate only covered bytes into the existing static offsets. Standalone
-legacy mode, sensor definitions, payloads and control topics are unchanged.
+Validated records are routed individually through the typed decoder. Occupancy,
+name, time, identification, query and error records do not produce raw `INVALID`
+or `Unknown Message Type` logs. Unknown types, malformed records and unsupported
+namespaces remain diagnosed without dumping names or state bytes. Mixed/split
+cyclic blocks update only their actual covered addresses. AP12 removes the former
+legacy regex classifier and static-offset translation; no regex event can override
+verified cyclic alarm state.
 
 ## F22 explicit panel errors versus unanswered name queries
 
@@ -348,8 +334,8 @@ cannot resolve another request. No additional retry of a control is introduced.
 The Node freshness mechanism is per-address: only accepted 0x24 extension 01/02
 blocks refresh an address timestamp, and the existing 60000 ms default expires it.
 Names, occupancy, ACKs and other frames keep link liveness active but never refresh
-those timestamps. Native state observation happens before legacy classification,
-so the old legacy INVALID logs alone cannot explain native state expiry. A long
+those timestamps. The former legacy INVALID logs could not explain native state
+expiry; AP12 removes that classifier entirely. A long
 scan can therefore be live while every point becomes invalid if regular blocks
 stop arriving (or arrive in an unsupported namespace). Later regular blocks restore
 validity event by event without another scan.
@@ -395,9 +381,9 @@ Anonymous TCP and serial panel-model tests run long naming scans with a 3.2 s po
 and 100 ms synthetic reply delay, withholding status in query slots and returning
 it in ACK-only slots. They cover state changes during naming, reproduced expiry
 under the former selection policy, genuine fresh recovery, restart/disconnect,
-bounded progression, diagnostics rate limiting and no timer leaks. Real panel
-cadence, reserved-slot effectiveness and total scan time remain pending hardware
-checks. Reserving regular slots can lengthen naming; protecting truthful state
+bounded progression, diagnostics rate limiting and no timer leaks. The single-ACK reservation was insufficient on hardware; the adaptive gate
+below supersedes that selection policy. The user subsequently verified a full F23
+run and recovery; this does not establish universal panel timing. Reserving regular slots can lengthen naming; protecting truthful state
 validity takes precedence over maximizing query throughput.
 
 
@@ -542,7 +528,8 @@ hardware verification of this follow-up is claimed.
 Native discovery now always emits the [German readable MQTT tree](READABLE-MQTT.md)
 under `<publishTopic>/native/Lesbar` in parallel with the existing technical topics.
 No new flag or GMS operation is introduced. Original technical names/values and
-legacy/static behavior remain unchanged; inventory gains validated readable-path
+controls remain unchanged; inventory includes validated readable-path
 cleanup metadata. Name changes at a confirmed same address/group use a journaled
 rename transaction; disappearance still requires the existing authoritative
-occupancy proof. F23 scheduling is unchanged, and AP12 removal remains unauthorized.
+occupancy proof. F23 scheduling is unchanged by AP12; static management and HA
+autodiscovery have now been removed under explicit user approval.

@@ -8,7 +8,7 @@ let logger
 /**
  * Initializes and starts the application.
  *
- * Sets up the logger and MQTT handler, initializes the Telenot alarm system,
+ * Sets up the logger, MQTT handler and native Telenot runtime.
  * Handles graceful shutdown on system signals, and logs any startup failures.
  *
  * @throws {Error} if initialization of any component fails.

@@ -78,7 +78,6 @@ async function initLogger({ LogLevel } = {}) {
                 new winston.transports.File({
                     filename: path.join(logsDir, 'combined.log'),
                 }),
-
             ],
         })
 

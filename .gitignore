@@ -72,9 +72,9 @@ typings/
 # jsdocs
 docs/*
 
-# private configuraiton files
-src/config/locations/*
-!/src/config/locations/ema.mjs
-
-# personal location configuration
-src/config/*
+# Old private configuration and migration backups must never enter Git.
+src/config/
+locations-private/
+backups/
+.env.*
+!.env.example

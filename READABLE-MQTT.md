@@ -2,8 +2,9 @@
 
 Native discovery also provides a German, names-first view under
 `<publishTopic>/native/Lesbar`. It is always enabled with native discovery: there
-is no new environment/config flag. Technical native JSON/scalar topics, static
-management, HA flags, controls and discovery scheduling retain their behavior.
+is no environment/config flag. AP12 makes native discovery unconditional and
+removes static management and HA autodiscovery. Technical native JSON/scalar topics,
+controls and discovery scheduling retain their behavior. See [migration](AP12-MIGRATION.md).
 The view uses the existing inventory/current-state source and scalar publication
 queue; it sends no GMS queries and introduces no control subscription.
 
@@ -146,7 +147,7 @@ readable path is published; technical native data remains available. Missing-poi
 history is not guessed away to free space. The existing retained-inventory size
 limit and broker packet limits also apply. No config flag disables/opts into this
 projection, no dependencies or storage service are added, and no discovery,
-transmit-scheduling or static-management migration behavior changes.
+transmit-scheduling changes. The later AP12 migration is documented separately.
 
 ## Pending hardware checks
 
