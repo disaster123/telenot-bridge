@@ -78,3 +78,81 @@ Primary sources inspected in temporary checkouts:
 on an adapter option to fix dots. Adapter-specific prefix rewrites and custom
 ioBroker configuration still require local verification; hardware tests remain
 pending. No dependencies are added.
+
+## Retained lifecycle, renames and availability
+
+The existing scoped schema-1 native inventory gains optional `readablePoints`
+journal metadata: validated numeric address, protocol group, final outcome and
+bounded canonical token. It contains no dynamic state or arbitrary deletion topic.
+Older inventories without this field remain readable. Validation requires the
+exact complex400 scope, allowed protocol namespaces, exact address suffixes,
+canonical safe tokens and confirmed security labels. All deletion topics are
+reconstructed below the owned `native/Lesbar` subtree; retained input cannot name
+a technical or unrelated topic for deletion.
+
+New paths are published only after their inventory journal has been acknowledged
+at QoS1. During the bounded startup retained-inventory read, no new readable paths
+are allocated. The publisher keeps a reference to the existing current-state
+source, not a second value history; after a delayed ACK it renders the latest
+observations and their actual validity. Existing paths continue to coalesce updates
+through the same MQTT queue and deduplicate unchanged payloads.
+
+When an occupied address in the **same protocol group** has a confirmed final new
+name/outcome, its obsolete readable paths become `UNKNOWN`. A rename can be cleaned
+up even during partial occupancy, because this is not evidence that an address
+disappeared. The transaction first acknowledges the inventory journal containing
+old and new paths, then acknowledges the replacement leaf/leaves, then clears only
+the exact obsolete readable leaves using zero-byte retained messages. The final
+inventory removes retired path records only after those acknowledgments. A change
+back to an earlier name, reset or MQTT epoch change aborts obsolete cleanup work.
+Interrupted transactions retain all needed cleanup knowledge for a new process.
+
+A missing address, or a change to a different protocol namespace, is **not** a
+same-point name change. Its old readable leaves stay `UNKNOWN` and journaled until
+the unchanged authoritative occupancy/deletion gate permits removal. Pending name
+acquisition alone never clears an older path. Scalar technical topics remain
+subject to their existing conservative cleanup rule. Exact-topic queue cancellation
+prevents delayed old values from resurfacing and preserves unrelated prefix-sharing
+publications. Reconnect restarts unfinished cleanup with the current connection
+epoch; it does not initiate GMS rediscovery.
+
+Panel reset, transport/liveness invalidation and retained-journal recovery replace
+known old readable values with `UNKNOWN` until current observations and final names
+permit new values. A new final timeout/error/blank path is distinct from a pending
+query and can still show a valid OFF/ON value. A reporting area's `Gesperrt` is
+UNKNOWN independently when its occupied paired bypass is missing or stale.
+
+The global existing `<publishTopic>/status` retained `online`/`offline` topic and
+MQTT LWT still determine bridge availability. An abrupt process/network failure
+cannot atomically change every retained leaf to UNKNOWN: a retained ON/OFF is not
+a live claim while global availability is offline (or the consumer's broker
+connection is lost). `native/status.live` alone is insufficient after a process
+crash because that JSON document can itself be retained. After restart the journal
+allows old leaves to be invalidated before recovery. No new will topic or control
+path is introduced.
+
+This projection owns `native/Lesbar`; do not put unrelated publishers there.
+Generated segments are safe for the inspected ioBroker ID conversion, but the
+configured base prefix and any custom adapter rewrites remain the operator's
+responsibility. MQTT retained deletion also does not guarantee deletion of an
+ioBroker object already created by an adapter: local adapter settings may preserve
+such an object without a retained broker value. No ioBroker database or object
+management is performed by the bridge.
+
+The readable journal is capped at 131072 paths; the shared retained publication
+map is capped at 650000 entries, allowing technical and readable fields together.
+If journal capacity is exhausted, a diagnostic is emitted and no unjournaled new
+readable path is published; technical native data remains available. Missing-point
+history is not guessed away to free space. The existing retained-inventory size
+limit and broker packet limits also apply. No config flag disables/opts into this
+projection, no dependencies or storage service are added, and no discovery,
+transmit-scheduling or static-management migration behavior changes.
+
+## Pending hardware checks
+
+The implementation is tested with anonymous synthetic points and mocked broker
+callbacks, including JSON-payload mode, but the new readable projection has not
+been verified on the user's ioBroker/hardware installation. The prior user-verified
+F23 scheduling and working recovery are not changed or re-claimed as new tests.
+See [the hardware checklist](HARDWARE-CHECKLIST.md) for the AP13 local checks. Do not
+commit or share private names, captures or inventory/journal dumps from the panel.

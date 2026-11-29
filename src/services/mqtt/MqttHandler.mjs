@@ -256,7 +256,7 @@ class MqttHandler {
     observePublication(topic, message, options) {
         let entry = this.latestPublications.get(topic)
         if (!entry) {
-            if (this.latestPublications.size >= 350000) {
+            if (this.latestPublications.size >= 650000) {
                 throw new Error('Retained publication limit exceeded')
             }
             entry = { version: 0, published: 0, running: null }
@@ -343,13 +343,13 @@ class MqttHandler {
         return running
     }
 
-    forgetPublications(prefix) {
+    forgetPublications(prefix, exact = false) {
         for (const topic of this.latestPublications.keys()) {
-            if (topic.startsWith(prefix)) {
+            if (exact ? topic === prefix : topic.startsWith(prefix)) {
                 this.latestPublications.delete(topic)
             }
         }
-        this.mqttPublisher?.cancelPending(mqttSupersededError, prefix)
+        this.mqttPublisher?.cancelPending(mqttSupersededError, prefix, exact)
     }
 
     onConnected(callback) {

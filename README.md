@@ -257,3 +257,10 @@ can keep their current configuration during migration.
 Native discovery now also provides primitive MQTT fields for ioBroker alongside
 JSON. See the [scalar topic contract](NATIVE-DISCOVERY.md#f17-iobroker-scalar-topics)
 and the pending [hardware checklist and concise diagnostics](HARDWARE-CHECKLIST.md).
+
+
+With native discovery active, the [AP13 German readable projection](READABLE-MQTT.md)
+is always emitted under `<publishTopic>/native/Lesbar`, without another flag.
+It adds names-first `Meldegruppen`, `Meldebereiche`, `Sicherungsbereiche`, `Ausgänge`
+and distinct final `Unbenannt` paths alongside technical JSON/scalars. Leaves use
+ON/OFF/UNKNOWN; consumers must also honor the existing global availability topic.

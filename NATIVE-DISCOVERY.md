@@ -119,7 +119,7 @@ when names arrive; ordinary bit changes update only point state and relevant sta
 
 MQTT reconnect replays the latest cached inventory/state without GMS rediscovery.
 Connection epochs and publication identity reject stale callbacks. The retained
-publication map is capped at 350000 entries (including scalar fields); transport queues are capped at 128;
+publication map is capped at 650000 entries (including scalar/readable fields); transport queues are capped at 128;
 address stores and retained cleanup knowledge are bounded by the 16-bit address
 space. MQTT publications never hold the panel response path. Panel restart,
 transport disconnect and liveness timeout invalidate scan/state generations,
@@ -535,3 +535,14 @@ one recovery message, not perpetual completed traffic summaries. Enable debug on
 when investigating regular-block timing, and extract the sanitized `gate:`,
 `freshness:` and `traffic:` lines along with phase/coverage/error counts. No
 hardware verification of this follow-up is claimed.
+
+
+## AP13 readable projection
+
+Native discovery now always emits the [German readable MQTT tree](READABLE-MQTT.md)
+under `<publishTopic>/native/Lesbar` in parallel with the existing technical topics.
+No new flag or GMS operation is introduced. Original technical names/values and
+legacy/static behavior remain unchanged; inventory gains validated readable-path
+cleanup metadata. Name changes at a confirmed same address/group use a journaled
+rename transaction; disappearance still requires the existing authoritative
+occupancy proof. F23 scheduling is unchanged, and AP12 removal remains unauthorized.

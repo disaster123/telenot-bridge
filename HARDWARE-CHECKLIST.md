@@ -264,3 +264,59 @@ results. Recheck the existing aggregate MQTT diagnostics and chosen point values
 locally in ioBroker; do not share or commit private names, states or raw captures.
 Actual panel performance and scan duration remain pending, and static management
 remains enabled (no AP12 removal).
+
+## Pending AP13 readable-tree checks
+
+AP13 has not been tested on the user's hardware/ioBroker installation by the
+implementation agent. Existing F23 scheduling/recovery remain unchanged; AP12
+static-management removal is still outside scope. There is no new .env flag:
+use the existing `NATIVE_DISCOVERY=true` deployment and existing HA/DISCOVER flags.
+
+- [ ] In ioBroker, browse `<publishTopic>/native/Lesbar`. Confirm names-first German
+  groups and direct ON/OFF/UNKNOWN state leaves, with no JSON parsing script needed.
+  Verify original technical JSON/scalar topics and static consumers still work.
+- [ ] Check duplicate display names remain separate via their always-present address
+  suffixes. Compare a Unicode/space/punctuation name locally with its documented
+  sanitized segment; original name fields remain unchanged in technical topics.
+- [ ] During name acquisition, pending/unknown names must not create temporary paths.
+  Final blank, timeout and error names use distinct `Unbenannt` outcomes. Confirm a
+  timed-out name can still have a valid OFF state rather than being discarded.
+- [ ] For a reporting area, check its named folder's `Zustand` and `Gesperrt` against
+  technical values and the separately occupied paired bypass. Check independent
+  missing/stale validity, never guessed pairing based on equal names.
+- [ ] Under `Sicherungsbereiche/Bereich_1`, verify only confirmed bit meanings have
+  readable labels. Unverified 0534/0537/other system status remain technical-only;
+  a panel display name must not become a guessed area identity.
+- [ ] Change/restore an input locally during normal operation. The readable leaf must
+  follow the same observed value and become UNKNOWN on missing/expired coverage.
+  Check that unchanged leaves are not periodically republished except reconnect.
+- [ ] If a panel name changes naturally or through the operator's existing panel
+  configuration process, let the existing lifecycle acquire the new name. AP13
+  adds no rename polling/rescan trigger. Check the replacement is retained before
+  the old readable leaves clear, even with partial occupancy. Missing addresses
+  must remain UNKNOWN/journaled rather than being deleted without authority.
+- [ ] Restart/reconnect during acquisition or rename cleanup. Verify existing paths
+  invalidate through the journal, the transaction can resume after interruption,
+  old values do not replay as falsely current, and technical/unrelated topics are
+  not cleared. Check the existing global availability/LWT behavior as well.
+- [ ] At `LOGLEVEL=info`, ensure normal completed operation stays quiet. If debugging,
+  readable topic names can appear in MQTT debug messages; do not share an unfiltered
+  log, readable topic listing, inventory or journal. Share anonymized outcomes only.
+
+For local browsing, subscribe to the **private** readable subtree in an existing
+MQTT client (replace BROKER/prefix and use the existing authentication setup):
+
+```sh
+mosquitto_sub -h BROKER -t 'telenot/alarm/native/Lesbar/#' -v
+```
+
+Do not share that output because the topics contain panel names. Existing safe
+count-only diagnostics can still be extracted separately:
+
+```sh
+rg 'Native (gate:|freshness:|traffic:|coverage block:|scan:|scan invalidated:|discovery: (unattributed-panel-error|panel-error|nak))|Unknown native record:|Invalid native records:' src/logs/combined.log
+```
+
+MQTT tombstones remove retained broker values, but an ioBroker adapter can keep
+previously created objects. Verify adapter behavior locally; the bridge does not
+manage ioBroker's database or introduce writable controls.

@@ -1,4 +1,5 @@
 import { addressHex } from './Protocol.mjs'
+import { MAX_READABLE_POINTS, readableProfile, validReadableProfile, readableKey, readableSuffixes, readableValues } from './ReadablePoints.mjs'
 import { scalarProfile, validScalarProfile, profileKey, scalarPrefix, scalarFields, scalarValues } from './ScalarPoints.mjs'
 
 export default class NativePublisher {
@@ -15,6 +16,10 @@ export default class NativePublisher {
         this.cleaning = null
         this.inventory = null
         this.scalarPoints = new Map()
+        this.readablePoints = new Map()
+        this.readableDurable = new Set()
+        this.readableSource = null
+        this.cleanupRequested = false
     }
 
     emit(suffix, payload, format = 'json') {
@@ -47,6 +52,9 @@ export default class NativePublisher {
                 this.scalarPoints.set(profileKey(profile), profile)
             }
         }
+        this.readableSource = {store, generation: store.generation}
+        this.planReadable()
+        this.invalidateStaleReadable()
         this.invalidateStaleScalars(points)
         this.setInventory({ schema: 1, panel: 'complex400', scope: this.base,
             generation: store.generation, valid: live, points }, complete && coverage.authoritative && live)
@@ -64,11 +72,66 @@ export default class NativePublisher {
                 }
             }
         }
+        this.publishReadableSnapshot()
         this.emit('discovery', { generation: store.generation, phase: discovery.phase,
             scanComplete: complete, occupancyAuthoritative: coverage.authoritative,
             attempts: discovery.attempts, points: points.length, coverage })
         this.emit('status', { generation: store.generation, live, scanComplete: complete,
             stateSync: complete && stateSync })
+    }
+
+    planReadable() {
+        if (!this.ready) {
+            return // Preserve prior cleanup knowledge before allocating new paths.
+        }
+        for (const point of this.known.values()) {
+            const profile = readableProfile(point)
+            if (profile && !this.readablePoints.has(readableKey(profile))) {
+                if (this.readablePoints.size >= MAX_READABLE_POINTS) {
+                    this.diagnose('readable-journal-limit')
+                    continue // Never publish a path that cannot be journaled.
+                }
+                this.readablePoints.set(readableKey(profile), profile)
+            }
+        }
+    }
+
+    invalidateReadable(profile) {
+        if (!this.readableDurable.has(readableKey(profile))) {
+            return // An uncommitted new path has never been published.
+        }
+        for (const suffix of readableSuffixes(profile)) {
+            this.emit(suffix, 'UNKNOWN', 'scalar')
+        }
+    }
+
+    invalidateStaleReadable() {
+        const desired = new Set([...this.known.values()].map(readableProfile).filter(Boolean).map(readableKey))
+        for (const [key, profile] of this.readablePoints) {
+            if (!desired.has(key)) {
+                this.invalidateReadable(profile)
+            }
+        }
+    }
+
+    publishReadableSnapshot() {
+        const source = this.readableSource
+        if (!this.ready || !source || source.generation !== this.inventory?.generation || source.store.generation !== source.generation) {
+            return
+        }
+        for (const point of this.known.values()) {
+            const profile = readableProfile(point)
+            if (!profile || !this.readablePoints.has(readableKey(profile)) || !this.readableDurable.has(readableKey(profile))) {
+                continue
+            }
+            const value = source.store.get(point.address, point.ext === 0x71 ? 1 : 2)
+            const scalar = scalarValues(point, value, this.known, source.store)
+            const values = readableValues(profile, this.inventory.valid ? scalar.values : {valid: 'false', disabled_valid: 'false'})
+            const suffixes = readableSuffixes(profile)
+            for (let i = 0; i < suffixes.length; i++) {
+                this.emit(suffixes[i], values[i], 'scalar')
+            }
+        }
     }
 
     invalidateScalar(profile) {
@@ -97,7 +160,10 @@ export default class NativePublisher {
             this.finishRead()
         }
         this.mqtt.onMessage(this.receiveInventory)
-        this.removeConnected = this.mqtt.onConnected(() => this.cleanup())
+        this.removeConnected = this.mqtt.onConnected(() => {
+            this.cleanupRequested = true
+            this.cleanup()
+        })
         // Reading is asynchronous and never holds the panel wire. A late retained
         // packet is still merged into the journal after this bounded startup wait.
         this.readTimer = setTimeout(() => this.finishRead(), 1000)
@@ -129,9 +195,22 @@ export default class NativePublisher {
             if (!Array.isArray(scalarPoints) || scalarPoints.length > 131072 || !scalarPoints.every(validScalarProfile)) {
                 throw new Error('Invalid retained scalar address/group')
             }
+            const readablePoints = prior.readablePoints ?? []
+            if (!Array.isArray(readablePoints) || readablePoints.length > MAX_READABLE_POINTS ||
+                !readablePoints.every(validReadableProfile) ||
+                new Set([...this.readablePoints.keys(), ...readablePoints.map(readableKey)]).size > MAX_READABLE_POINTS) {
+                throw new Error('Invalid retained readable journal')
+            }
             for (const address of addresses) {
                 this.remembered.add(address)
             }
+            for (const profile of readablePoints) {
+                const safe = {address: profile.address, group: profile.group, outcome: profile.outcome, token: profile.token}
+                this.readablePoints.set(readableKey(safe), safe)
+                this.readableDurable.add(readableKey(safe))
+                this.remembered.add(safe.address)
+            }
+            this.invalidateStaleReadable()
             for (const profile of scalarPoints) {
                 const safe = { address: profile.address, group: profile.group }
                 this.scalarPoints.set(profileKey(safe), safe)
@@ -160,8 +239,11 @@ export default class NativePublisher {
     finishRead() {
         clearTimeout(this.readTimer)
         this.ready = true
+        this.planReadable()
+        this.invalidateStaleReadable()
         if (this.inventory) {
             this.setInventory(this.inventory, this.authoritative)
+            this.publishReadableSnapshot()
         }
     }
 
@@ -170,7 +252,12 @@ export default class NativePublisher {
         const cleanupAddresses = [...this.remembered].filter(a => !current.has(a)).sort((a, b) => a - b)
         const scalarPoints = [...this.scalarPoints.values()].sort((a, b) =>
             a.address - b.address || a.group.localeCompare(b.group))
-        const next = { ...inventory, cleanupAddresses, scalarPoints }
+        const readablePoints = [...this.readablePoints.values()].sort((a, b) => {
+            const left = readableKey(a)
+            const right = readableKey(b)
+            return left < right ? -1 : left > right ? 1 : 0
+        })
+        const next = { ...inventory, cleanupAddresses, scalarPoints, readablePoints }
         if (JSON.stringify(next) !== JSON.stringify(this.inventory) || authoritative !== this.authoritative) {
             this.revision++
         }
@@ -183,46 +270,113 @@ export default class NativePublisher {
     }
 
     cleanup() {
+        if (this.cleaning) {
+            this.cleanupRequested = true
+            return
+        }
+        this.cleanupRequested = false
         const inventory = this.inventory
-        const desired = new Set((inventory?.points ?? []).map(scalarProfile).filter(Boolean).map(profileKey))
-        const stale = (inventory?.scalarPoints ?? []).filter(profile => !desired.has(profileKey(profile)))
-        if (this.closed || !this.ready || this.cleaning || !this.authoritative ||
-            !inventory || !(inventory.cleanupAddresses.length || stale.length) || !this.mqtt.isConnected()) {
+        const points = new Map((inventory?.points ?? []).map(point => [point.address, point]))
+        const desired = new Set([...points.values()].map(scalarProfile).filter(Boolean).map(profileKey))
+        const stale = this.authoritative ? (inventory?.scalarPoints ?? []).filter(profile => !desired.has(profileKey(profile))) : []
+        const removed = this.authoritative ? inventory?.cleanupAddresses ?? [] : []
+        const replacements = new Map()
+        const retired = (inventory?.readablePoints ?? []).filter(profile => {
+            const replacement = readableProfile(points.get(profile.address) ?? {})
+            if (replacement && readableKey(replacement) === readableKey(profile)) {
+                return false
+            }
+            // A confirmed final name at the same protocol address/group is a
+            // rename, not absence proof. Missing/changed namespaces stay guarded.
+            if (replacement && replacement.group === profile.group && this.readablePoints.has(readableKey(replacement))) {
+                replacements.set(readableKey(profile), replacement)
+                return true
+            }
+            return this.authoritative
+        })
+        const uncommitted = (inventory?.readablePoints ?? []).some(profile => !this.readableDurable.has(readableKey(profile)))
+        if (this.closed || !this.ready || !inventory?.valid ||
+            !(removed.length || stale.length || retired.length || uncommitted) || !this.mqtt.isConnected()) {
             return
         }
         const revision = this.revision
-        const current = () => !this.closed && this.revision === revision && this.authoritative
-        const suffixes = inventory.cleanupAddresses.map(address => `points/${addressHex(address)}/state`)
-        for (const profile of stale) {
-            suffixes.push(...scalarFields(profile).map(field => `${scalarPrefix(profile)}/${field}`))
+        const epoch = this.mqtt.connectionEpoch
+        const current = () => !this.closed && this.revision === revision && this.inventory?.valid &&
+            epoch === this.mqtt.connectionEpoch && this.mqtt.isConnected() &&
+            this.readableSource?.store.generation === inventory.generation && !this.readableSource.store.closed
+        const replacementCurrent = profile => {
+            const actual = readableProfile(this.known.get(profile.address) ?? {})
+            return actual && readableKey(actual) === readableKey(profile)
         }
+        const technical = removed.map(address => `points/${addressHex(address)}/state`)
+        for (const profile of stale) {
+            technical.push(...scalarFields(profile).map(field => `${scalarPrefix(profile)}/${field}`))
+        }
+        const readable = retired.flatMap(readableSuffixes)
+        const replacementBySuffix = new Map(retired.flatMap(profile =>
+            readableSuffixes(profile).map(suffix => [suffix, replacements.get(readableKey(profile))])))
+        const readableSet = new Set(readable)
+        const retiredKeys = new Set(retired.map(readableKey))
+        const removedAddresses = new Set(removed)
+        const staleKeys = new Set(stale.map(profileKey))
         let failed = false
         this.cleaning = (async () => {
-            // The same retained journal protects JSON and scalar deletion. Keep
-            // address/group entries until every tombstone and final inventory ACK.
+            // Journal first. A rename also ACKs its replacement before clearing
+            // old leaves. No cleanup operation can target outside validated paths.
             await this.mqtt.publish(`${this.base}/inventory`, JSON.stringify(inventory), {qos: 1, retain: true})
-            for (const suffix of suffixes) {
-                if (!current()) {
-                    return
-                }
-                await this.mqtt.publish(`${this.base}/${suffix}`, Buffer.alloc(0), {qos: 1, retain: true})
-            }
             if (!current()) {
                 return
             }
-            const final = { ...inventory, cleanupAddresses: [],
-                scalarPoints: inventory.scalarPoints.filter(profile => desired.has(profileKey(profile))) }
+            for (const profile of inventory.readablePoints) {
+                this.readableDurable.add(readableKey(profile))
+            }
+            this.publishReadableSnapshot()
+            if (!(removed.length || stale.length || retired.length)) {
+                return // Creation needs one journal ACK, no redundant final write.
+            }
+            const uniqueReplacements = new Map([...replacements.values()].map(profile => [readableKey(profile), profile]))
+            for (const profile of uniqueReplacements.values()) {
+                for (const suffix of readableSuffixes(profile)) {
+                    if (!current() || !replacementCurrent(profile)) {
+                        return
+                    }
+                    await this.mqtt.publish(`${this.base}/${suffix}`, this.last.get(`${this.base}/${suffix}`) ?? 'UNKNOWN',
+                        {qos: 1, retain: true, payloadFormat: 'scalar'})
+                }
+            }
+            for (const suffix of [...technical, ...readable]) {
+                const replacement = replacementBySuffix.get(suffix)
+                if (!current() || replacement && !replacementCurrent(replacement)) {
+                    return
+                }
+                if (readableSet.has(suffix)) {
+                    // Exact cancellation matters: a leaf name can be a prefix of
+                    // another valid name. Never cancel an unrelated publication.
+                    this.mqtt.forgetPublications(`${this.base}/${suffix}`, true)
+                }
+                await this.mqtt.publish(`${this.base}/${suffix}`, Buffer.alloc(0), {qos: 1, retain: true})
+            }
+            if (!current() || ![...replacements.values()].every(replacementCurrent)) {
+                return
+            }
+            const final = { ...inventory, cleanupAddresses: inventory.cleanupAddresses.filter(address => !removedAddresses.has(address)),
+                scalarPoints: inventory.scalarPoints.filter(profile => !staleKeys.has(profileKey(profile))),
+                readablePoints: inventory.readablePoints.filter(profile => !retiredKeys.has(readableKey(profile))) }
             await this.mqtt.publish(`${this.base}/inventory`, JSON.stringify(final), {qos: 1, retain: true})
-            if (current()) {
-                for (const address of inventory.cleanupAddresses) {
+            if (current() && [...replacements.values()].every(replacementCurrent)) {
+                for (const address of removed) {
                     this.remembered.delete(address)
                 }
                 for (const profile of stale) {
                     this.scalarPoints.delete(profileKey(profile))
                 }
-                for (const suffix of suffixes) {
+                for (const key of retiredKeys) {
+                    this.readablePoints.delete(key)
+                    this.readableDurable.delete(key)
+                }
+                for (const suffix of [...technical, ...readable]) {
                     const topic = `${this.base}/${suffix}`
-                    this.mqtt.forgetPublications(topic)
+                    this.mqtt.forgetPublications(topic, true)
                     this.last.delete(topic)
                 }
                 this.inventory = final
@@ -233,7 +387,9 @@ export default class NativePublisher {
             this.diagnose(`retained-cleanup-failed: ${error.message}`)
         }).finally(() => {
             this.cleaning = null
-            if (!failed && revision !== this.revision) {
+            const retry = this.cleanupRequested || !failed && revision !== this.revision
+            this.cleanupRequested = false
+            if (retry && !this.closed && this.mqtt.isConnected()) {
                 this.cleanup()
             }
         })
@@ -242,8 +398,12 @@ export default class NativePublisher {
     invalidate(generation) {
         this.revision++
         this.authoritative = false
+        this.readableSource = null
         this.mqtt.forgetPublications?.(`${this.base}/`)
         this.last.clear()
+        for (const profile of this.readablePoints.values()) {
+            this.invalidateReadable(profile)
+        }
         for (const profile of this.scalarPoints.values()) {
             this.invalidateScalar(profile)
         }

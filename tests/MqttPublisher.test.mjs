@@ -213,3 +213,22 @@ it('AP10 removes invalidated QoS1 packets from mqtt.js outgoing replay as well a
     expect(client.removeOutgoingMessage).toHaveBeenCalledWith(12)
     expect(client.outgoing).toEqual({})
 })
+
+it('AP13 exact cancellation preserves unrelated prefix-sharing publications', async () => {
+    const {mqttSupersededError} = await import('../src/services/mqtt/MqttPublisher.mjs')
+    const callbacks = new Map()
+    const client = {connected: true, publish: jest.fn((topic, value, options, cb) => callbacks.set(topic, cb))}
+    const logger = Object.fromEntries(['debug', 'info', 'error', 'warn'].map(k => [k, jest.fn()]))
+    const publisher = new MqttPublisher(client, logger)
+    const topic = 'root/native/Lesbar/Meldegruppen/Alt__0007'
+    const first = publisher.publish(topic, 'ON', {retain: true, qos: 1})
+    const expected = expect(first).rejects.toBe(mqttSupersededError)
+    const other = publisher.publish(`${topic}_other`, 'OFF', {retain: true, qos: 1})
+    publisher.cancelPending(mqttSupersededError, topic, true)
+    await expected
+    expect(publisher.pending.size).toBe(1)
+    callbacks.get(topic)()
+    callbacks.get(`${topic}_other`)()
+    await other
+    expect(logger.error).not.toHaveBeenCalled()
+})

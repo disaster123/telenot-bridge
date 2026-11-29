@@ -538,3 +538,79 @@ it('F17 replays JSON and scalar state on MQTT reconnect without GMS rediscovery 
         config.Telenot = oldTelenot
     }
 })
+
+it('AP13 bounds retained allocation while permitting coalesced updates at capacity', () => {
+    handler.observePublication('existing', 'ON', {retain: true})
+    Object.defineProperty(handler.latestPublications, 'size', {get: () => 650000})
+    expect(() => handler.observePublication('existing', 'UNKNOWN', {retain: true})).not.toThrow()
+    expect(() => handler.observePublication('new-readable', 'OFF', {retain: true})).toThrow('limit exceeded')
+    expect(handler.latestPublications.get('existing').message).toBe('UNKNOWN')
+})
+
+it('AP13 journals readable renames across MQTT epochs, cancels exact old paths and ignores late callbacks', async () => {
+    const {default: Publisher} = await import('../src/services/native/NativePublisher.mjs')
+    const {default: Discovery} = await import('../src/services/native/Discovery.mjs')
+    const {default: Store} = await import('../src/services/native/AddressStateStore.mjs')
+    const oldJson = config.Connection.mqttConfig.use_json_payload
+    config.Connection.mqttConfig.use_json_payload = true
+    await start()
+    const p = new Publisher(handler, 'anonymous')
+    const d = new Discovery()
+    const store = new Store()
+    try {
+        p.start()
+        d.occupancy.ingest({occupancy: true, device: 0, address: 7, ext: 0x71, bits: Buffer.from([254])})
+        Object.assign(d.points.get(7), {name: 'Alt', nameStatus: 'known'})
+        store.ingest({kind: 'data', records: [{kind: 'block', device: 0, address: 7, ext: 1, bits: Buffer.from([254])}]})
+        p.snapshot(d, store, true)
+        await jest.advanceTimersByTimeAsync(1001)
+        const inventory = `${p.base}/inventory`
+        const old = `${p.base}/Lesbar/Meldegruppen/Alt__0007`
+        const next = `${p.base}/Lesbar/Meldegruppen/Neu__0007`
+        await handler.flushPublication(inventory)
+        await handler.flushPublication(old)
+        const unrelated = `${old}_unrelated`
+        handler.queuePublish(unrelated, 'OFF', {retain: true, qos: 1, payloadFormat: 'scalar'})
+        await handler.flushPublication(unrelated)
+        let late
+        let hold = true
+        client.publish.mockImplementation((topic, value, options, cb) => {
+            if (topic === inventory && hold) {hold = false; late = cb}
+            else cb?.()
+        })
+        d.points.get(7).name = 'Neu'
+        p.snapshot(d, store, true)
+        expect(late).toEqual(expect.any(Function))
+        const afterRename = client.publish.mock.calls.length
+        client.connected = false
+        client.emit('offline')
+        client.connected = true
+        client.emit('connect')
+        for (let n = 0; n < 20 && p.cleaning; n++) await p.cleaning
+        late()
+        expect(p.cleaning).toBeNull()
+        expect(p.inventory.readablePoints.map(profile => profile.token)).toEqual(['Neu__0007'])
+        expect(handler.latestPublications.has(old)).toBe(false)
+        expect(handler.latestPublications.get(unrelated).message).toBe('OFF')
+        await handler.flushPublication(next)
+        expect(handler.latestPublications.get(next).message).toBe('ON')
+        expect(client.publish.mock.calls.slice(afterRename).filter(([topic]) => topic === old)
+            .every(([, value]) => value === 'UNKNOWN' || Buffer.isBuffer(value) && value.length === 0)).toBe(true)
+        expect(client.publish.mock.calls.filter(([topic, value]) => Buffer.isBuffer(value) && value.length === 0)
+            .every(([topic]) => topic === old)).toBe(true)
+        // A reset during a broker outage must replay unknown, never cached ON.
+        client.connected = false
+        client.emit('offline')
+        store.reset()
+        p.invalidate(store.generation)
+        client.connected = true
+        client.emit('connect')
+        await handler.flushPublication(next)
+        expect(handler.latestPublications.get(next).message).toBe('UNKNOWN')
+    } finally {
+        p.close()
+        store.close()
+        await handler.close()
+        config.Connection.mqttConfig.use_json_payload = oldJson
+    }
+})
