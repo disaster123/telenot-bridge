@@ -103,7 +103,7 @@ class MqttHandler {
                 for (const [topic, entry] of this.latestPublications) {
                     entry.published = 0
                     entry.running = null
-                    entry.queued = false
+                    entry.queued = null
                     if (entry.retry === false) { continue }
                     this.flushPublication(topic).catch(
                         (error) =>
@@ -172,18 +172,23 @@ class MqttHandler {
         this.updateAvailability()
     }
 
-    updateAvailability(force = false) {
+    updateAvailability(replay = false) {
         if (this.closing) {
             return
         }
         const topic = `${config.Connection.mqttConfig.publishTopic}/status`
         const state = this.isConnected() && Date.now() < this.panelDeadline ? 'online' : 'offline'
-        if (!force && this.lastAvailability === state) {
+        if (!replay && this.lastAvailability === state) {
             return
         }
         this.lastAvailability = state
-        this.publish(topic, state, { retain: true, qos: 1 }).catch((error) => {
-            if (error !== mqttShutdownError && error !== mqttSupersededError && this.isConnected()) {
+        const options = { retain: true, qos: 1 }
+        if (replay) {
+            this.observePublication(topic, state, options)
+            return
+        }
+        this.queuePublish(topic, state, options, () => {}, (error) => {
+            if (this.isConnected()) {
                 this.logger.error(`Availability publication failed: ${error}`)
             }
         })
@@ -311,19 +316,20 @@ class MqttHandler {
         entry.onSuccess = onSuccess
         entry.onError = onError
         const epoch = this.connectionEpoch
-        if (entry.queued === epoch + 1) {
+        if (this.retryTopics.has(topic) || (entry.running && entry.queued === entry.running)) {
             return
         }
-        entry.queued = epoch + 1
-        this.flushPublication(topic)
+        const running = this.flushPublication(topic)
+        entry.queued = running
+        running
             .catch((error) => {
                 if (error !== mqttShutdownError && error !== mqttSupersededError && this.connectionEpoch === epoch && (this.latestPublications.get(topic) === entry || this.closing)) {
                     entry.onError(error)
                 }
             })
             .finally(() => {
-                if (this.connectionEpoch === epoch && this.latestPublications.get(topic) === entry) {
-                    entry.queued = false
+                if (this.connectionEpoch === epoch && this.latestPublications.get(topic) === entry && entry.queued === running) {
+                    entry.queued = null
                 }
             })
     }
@@ -338,8 +344,13 @@ class MqttHandler {
         if (entry.running) {
             return entry.running
         }
+        const retry = this.retryTopics.get(topic)
+        if (retry?.entry === entry && retry.epoch === this.connectionEpoch) {
+            // An explicit ACK caller must see the failure while the scheduler owns this retry.
+            return Promise.reject(retry.error)
+        }
         const epoch = this.connectionEpoch
-        let failed = false
+        let failure
         const current = () => !this.closing && epoch === this.connectionEpoch && this.latestPublications.get(topic) === entry
         const running = (async () => {
             while (current() && entry.published !== entry.version) {
@@ -358,7 +369,7 @@ class MqttHandler {
             }
         })()
             .catch((error) => {
-                failed = true
+                failure = error
                 throw error
             })
             .finally(() => {
@@ -366,10 +377,10 @@ class MqttHandler {
                     return
                 }
                 entry.running = null
-                if (failed && entry.retry !== false && current() && this.isConnected()) {
-                    this.retryPublication(topic, entry)
+                if (failure && entry.retry !== false && current() && this.isConnected()) {
+                    this.retryPublication(topic, entry, failure)
                 }
-                if (!failed && current() && entry.published !== entry.version) {
+                if (!failure && current() && entry.published !== entry.version) {
                     this.flushPublication(topic).catch(
                         (error) => error !== mqttShutdownError && error !== mqttSupersededError && this.logger.error(`Retry failed: ${error}`),
                     )
@@ -379,11 +390,12 @@ class MqttHandler {
         return running
     }
 
-    retryPublication(topic, entry) {
+    retryPublication(topic, entry, error) {
         const delay = Math.min(30000, 1000 * 2 ** Math.min(entry.retryAttempt ?? 0, 5))
         entry.retryAttempt = (entry.retryAttempt ?? 0) + 1
-        this.retryTopics.set(topic, {entry, at: Date.now() + delay, epoch: this.connectionEpoch})
-        this.scheduleRetries(Date.now() + delay)
+        const at = Date.now() + delay
+        this.retryTopics.set(topic, {entry, at, epoch: this.connectionEpoch, error})
+        this.scheduleRetries(at)
     }
 
     scheduleRetries(candidate = null) {

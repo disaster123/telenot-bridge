@@ -69,6 +69,8 @@ inventory over newer knowledge.
 The MQTT cache distinguishes desired versions from acknowledged versions. Failed
 retained publications retry the **current** desired value while still connected,
 with 1/2/4/8/16/30-second capped backoff and one shared timer, not one per point.
+Regular submissions during backoff update the desired value without moving the
+deadline. The retry scheduler sends the latest value when due.
 Exact cancellation/reset/epoch changes discard obsolete retries. Journal/cleanup
 failures also retry from the latest journal/source with capped backoff; no old
 transaction is blindly replayed. Transaction journal writes and tombstones stay
