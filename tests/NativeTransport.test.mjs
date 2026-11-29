@@ -76,6 +76,7 @@ describe.each(['TCP', 'serial'])('native discovery over %s', transport => {
         }
         await deliver(block(0x500, 0x72, Buffer.alloc(80, 255)))
         expect(p.native.discovery.occupancy.authoritative).toBe(true)
+        await deliver(block(0, 1, [0x7f], 0x10))
         const headers = p.logger.debug.mock.calls.filter(([line]) => line.startsWith('Native coverage block:'))
         expect(headers).toHaveLength(65)
         expect(headers.every(([line]) => line.includes(`generation=${p.native.store.generation} `))).toBe(true)
@@ -198,6 +199,9 @@ describe.each(['TCP', 'serial'])('native discovery over %s', transport => {
         const {w, deliver} = await setup()
         await seedNaming(deliver)
         const generation = p.native.store.generation
+        // Model the prior policy without the new gate; no production opt-out exists.
+        p.native.coordinator.allowDiscovery = () => true
+        p.native.coordinator.onDiscoverySent = () => {}
         for (let tick = 0; tick < 22; tick++) {
             await jest.advanceTimersByTimeAsync(3200)
             // Reproduce the previous policy in the panel model, without changing
@@ -267,6 +271,155 @@ describe.each(['TCP', 'serial'])('native discovery over %s', transport => {
         expect(mqtt.publish.mock.calls.some(([, payload]) => Buffer.isBuffer(payload) && payload.length === 0)).toBe(false)
         expect(p.native.store.get(0x100, 1).valid).toBe(true)
         expect(p.native.store.get(0x500, 2).valid).toBe(true)
+    })
+
+    for (const cadence of [3200, 6400]) {
+        it(`adaptive F23 waits for consecutive ACK slots and every split block at ${cadence} ms polls`, async () => {
+            const {w, deliver} = await setup()
+            await seedNaming(deliver)
+            let ackStreak = 0
+            let batchSends = 0
+            let queries = 0
+            let refreshes = 0
+            let partial = false
+            let onSeen = false
+            let offSeen = false
+            let previousQuery = false
+            const limit = cadence === 3200 ? 500 : 120
+            for (let tick = 0; tick < limit; tick++) {
+                await jest.advanceTimersByTimeAsync(cadence)
+                const before = w.write.mock.calls.length
+                await deliver(encodeFrame([0x40, 2]))
+                const response = w.write.mock.calls[before][0]
+                if (response.length === 15) {
+                    expect(previousQuery).toBe(false)
+                    expect(partial).toBe(false)
+                    const oldest = Math.max(...[...p.native.discovery.points.keys()].map(a => Date.now() - p.native.store.observation(a, 1).observedAt))
+                    expect(oldest).toBeLessThan(p.native.nameGate.ageBudgetMs)
+                    ackStreak = 0
+                    previousQuery = true
+                    batchSends++
+                    queries++
+                    expect(batchSends).toBeLessThanOrEqual(3)
+                    await jest.advanceTimersByTimeAsync(100)
+                    await deliver(anonymousName((response[9] << 8) | response[10]))
+                } else {
+                    previousQuery = false
+                    ackStreak++
+                    // One isolated ACK never returns status in this panel model.
+                    if (ackStreak === 3) {
+                        const bits = Buffer.alloc(6, 255)
+                        if (refreshes >= 3 && refreshes < 8) bits[0] = 254
+                        await deliver(block(0x100, 1, bits))
+                        await deliver(block(0x500, 2, [255]))
+                        partial = true
+                        expect(p.native.nameGate.waiting).toBe(true)
+                        expect(p.native.discovery.pending).toBeNull()
+                        if (bits[0] === 254) onSeen = true
+                        else if (refreshes >= 8) offSeen = true
+                    } else if (ackStreak === 4) {
+                        await deliver(block(0x130, 1, Buffer.alloc(6, 255)))
+                        await jest.advanceTimersByTimeAsync(1)
+                        expect(p.native.nameGate.waiting).toBe(false)
+                        expect(p.native.nameGate.batch).toBe(0)
+                        batchSends = 0
+                        refreshes++
+                        partial = false
+                    }
+                }
+                expect([...p.native.discovery.points.keys()].every(a => p.native.store.get(a, 1).valid)).toBe(true)
+                expect(jest.getTimerCount()).toBeLessThanOrEqual(6)
+                if (p.native.discovery.phase === 'complete' && !p.native.nameGate.batch) break
+            }
+            expect(refreshes).toBeGreaterThan(3)
+            expect(queries).toBeGreaterThan(3)
+            if (cadence === 3200) {
+                expect(queries).toBe(96)
+                expect(p.native.discovery.phase).toBe('complete')
+                expect(onSeen && offSeen).toBe(true)
+            } else {
+                expect(p.logger.info.mock.calls.some(([line]) => line.startsWith('Native gate:') && line.includes('reason=age-budget'))).toBe(true)
+            }
+            expect(p.logger.info.mock.calls.some(([line]) => line.startsWith('Native gate:') && line.includes('event=resumed'))).toBe(true)
+            await p.close()
+            expect(jest.getTimerCount()).toBe(0)
+        })
+    }
+
+    it('adaptive F23 pauses visibly without any status, expires truthfully, permits controls, and resets only with panel generation', async () => {
+        const {w, deliver} = await setup()
+        await seedNaming(deliver)
+        let queries = 0
+        for (let tick = 0; tick < 50; tick++) {
+            await jest.advanceTimersByTimeAsync(3200)
+            const before = w.write.mock.calls.length
+            await deliver(encodeFrame([0x40, 2]))
+            const response = w.write.mock.calls[before][0]
+            if (response.length === 15) {
+                queries++
+                await jest.advanceTimersByTimeAsync(100)
+                await deliver(anonymousName((response[9] << 8) | response[10]))
+            }
+        }
+        expect(queries).toBe(3)
+        expect(p.native.discovery.pending).toBeNull()
+        expect([...p.native.discovery.nameAttempts.values()].reduce((a, b) => a + b, 0)).toBe(3)
+        expect(p.native.live).toBe(true)
+        expect(p.native.nameGate.waiting).toBe(true)
+        expect([...p.native.discovery.points.keys()].every(a => !p.native.store.get(a, 1).valid)).toBe(true)
+        expect(p.logger.warn.mock.calls.some(([line]) => line.startsWith('Native gate:') && line.includes('event=waiting'))).toBe(true)
+        await p.intArmArea(1)
+        expect(w.write.mock.calls.at(-1)[0][7]).toBe(2)
+        await jest.advanceTimersByTimeAsync(4100)
+        await deliver(block(0x100, 1, Buffer.alloc(12, 255)))
+        await deliver(block(0x500, 2, [255]))
+        await deliver(encodeFrame([0x40, 2]))
+        expect(w.write.mock.calls.at(-1)[0].length).toBe(15)
+        expect(p.native.nameGate.batch).toBe(1)
+        const generation = p.native.store.generation
+        p.socketHandler.resetConnection()
+        expect(p.native.store.generation).toBe(generation + 1)
+        expect(p.native.nameGate.batch).toBe(0)
+        expect(p.native.nameGate.bursts).toBe(0)
+        await jest.advanceTimersByTimeAsync(4100)
+        await deliver(encodeFrame([0x40, 2]))
+        expect(w.write).toHaveBeenLastCalledWith(encodeQuery(), expect.any(Function))
+        await deliver(encodeFrame([0x73, 2, 5, 2, 0, 255, 255, 1, 0x53]))
+        expect(p.native.store.generation).toBe(generation + 2)
+        expect(p.native.nameGate.batch).toBe(0)
+        await p.close()
+        expect(jest.getTimerCount()).toBe(0)
+    })
+
+    it('adaptive F23 does not accept coalesced pre-query status as the batch refresh barrier', async () => {
+        const {w, deliver} = await setup()
+        await seedNaming(deliver)
+        for (let n = 0; n < 2; n++) {
+            await jest.advanceTimersByTimeAsync(3200)
+            const before = w.write.mock.calls.length
+            await deliver(encodeFrame([0x40, 2]))
+            const query = w.write.mock.calls[before][0]
+            await deliver(anonymousName((query[9] << 8) | query[10]))
+            await jest.advanceTimersByTimeAsync(3200)
+            await deliver(encodeFrame([0x40, 2]))
+        }
+        await jest.advanceTimersByTimeAsync(3200)
+        const before = w.write.mock.calls.length
+        await deliver(Buffer.concat([encodeFrame([0x40, 2]), block(0x100, 1, Buffer.alloc(12, 255)), block(0x500, 2, [255])]))
+        const query = w.write.mock.calls[before][0]
+        expect(query.length).toBe(15)
+        await deliver(anonymousName((query[9] << 8) | query[10]))
+        await jest.advanceTimersByTimeAsync(1)
+        expect(p.native.nameGate.batch).toBe(3)
+        expect(p.native.nameGate.waiting).toBe(true)
+        await jest.advanceTimersByTimeAsync(3200)
+        await deliver(encodeFrame([0x40, 2]))
+        expect(w.write).toHaveBeenLastCalledWith(ACK, expect.any(Function))
+        await deliver(block(0x100, 1, Buffer.alloc(12, 255)))
+        await deliver(block(0x500, 2, [255]))
+        await jest.advanceTimersByTimeAsync(1)
+        expect(p.native.nameGate.waiting).toBe(false)
+        expect(p.native.nameGate.batch).toBe(0)
     })
 
 })

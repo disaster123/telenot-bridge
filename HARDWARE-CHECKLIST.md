@@ -188,3 +188,36 @@ locally in ioBroker; do not share those private values/names or an inventory dum
 Return to `LOGLEVEL=info` after the investigation. Send the bridge commit,
 anonymized pass/fail/pending results and filtered counts/headers. These F21–F24
 hardware retests remain pending; AP12 removal remains unauthorized.
+
+## Pending adaptive F23 hardware retest
+
+- [ ] Keep the same JSON/scalar/static setup and confirm all MQTT contracts remain
+  unchanged. Verify occupancy bootstrap remains bounded and its deletion authority
+  is not relaxed by the scheduler.
+- [ ] During names, inspect `Native gate:`: bursts contain at most three actual
+  name transmissions (retries count). The default age budget is 20000 ms. Fewer
+  sends are expected if the age guard stops a burst earlier.
+- [ ] Confirm `event=paused` leads to consecutive ACK-only poll opportunities until
+  actual accepted regular input/output coverage returns. `event=resumed` requires
+  all occupied points after the latest query, including split blocks; one heartbeat
+  or an isolated ACK is not proof. Check ordinary `Native traffic:` ages and valid
+  counts as well as gate coverage counts.
+- [ ] Change/restore an input during naming and compare existing JSON and scalar
+  state. No occupancy/name frame should refresh its validity timestamp.
+- [ ] If regular traffic remains absent, verify no additional name attempts/pending
+  requests are consumed, a prolonged gate-wait warning appears, stale states expire
+  truthfully, and existing controls still work. Safe pause is an expected outcome,
+  not permission to increase freshness or force degraded queries.
+- [ ] Repeat MQTT reconnect during a partially used burst: it must not reset its
+  send count or barrier. Panel restart/transport reconnect must invalidate states
+  and reset the gate with the generation, then allow bounded occupancy bootstrap.
+
+Include `gate:` in the existing filtered diagnostic command, for example:
+
+```sh
+LOGLEVEL=debug NATIVE_DISCOVERY=true USE_JSON_PAYLOAD=true npm start 2>&1 | rg --line-buffered 'Native (gate:|traffic:|coverage block:|scan:|scan invalidated:|discovery: (unattributed-panel-error|panel-error|nak))|Unknown native record:|Invalid native records:'
+```
+
+These adaptive scheduler hardware checks remain pending. Share filtered count/age
+headers only, not raw captures, names, states or a full inventory. Do not infer an
+actual scan duration from the synthetic tests or remove static management (AP12).

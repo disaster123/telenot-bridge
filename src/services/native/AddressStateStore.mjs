@@ -9,6 +9,8 @@ export default class AddressStateStore {
         this.observedBlock = observedBlock
         this.generation = 0
         this.values = new Map()
+        this.sequence = 0
+        this.lastBlocks = new Map()
         this.timer = null
         this.closed = false
     }
@@ -16,12 +18,18 @@ export default class AddressStateStore {
     reset() {
         this.generation++
         this.values.clear()
+        this.sequence++
+        this.lastBlocks.clear()
         clearTimeout(this.timer)
         this.timer = null
         this.changed()
     }
 
-    ingest(packet) {
+    receipt() {
+        return {sequence: ++this.sequence, at: this.now()}
+    }
+
+    ingest(packet, receipt = null) {
         if (packet.kind !== 'data' || this.closed) {
             return
         }
@@ -35,7 +43,9 @@ export default class AddressStateStore {
                 this.diagnose('unsupported-status-device')
                 continue
             }
-            const observedAt = this.now()
+            const observedAt = receipt?.at ?? this.now()
+            const sequence = receipt?.sequence ?? ++this.sequence
+            this.sequence = Math.max(this.sequence, sequence)
             let covered = 0
             eachBit(block, (address, rawBit) => {
                 if (block.ext === 2 && (address < 0x500 || address >= 0x780)) {
@@ -44,16 +54,22 @@ export default class AddressStateStore {
                 covered++
                 const key = `${block.ext}:${address}`
                 const previous = this.values.get(key)
-                this.values.set(key, { rawBit, observedAt, valid: true, generation: this.generation })
+                this.values.set(key, { rawBit, observedAt, sequence, valid: true, generation: this.generation })
                 if (!previous?.valid || previous.rawBit !== rawBit) {
                     this.changed(address)
                 }
             })
             if (covered) {
+                this.lastBlocks.set(block.ext, {observedAt, sequence})
                 this.observedBlock({ext: block.ext, at: observedAt})
             }
         }
         this.scheduleExpiry()
+    }
+
+    observation(address, ext) {
+        const value = this.values.get(`${ext}:${address}`)
+        return value?.generation === this.generation ? value : null
     }
 
     get(address, ext) {

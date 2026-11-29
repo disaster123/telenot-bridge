@@ -3,12 +3,15 @@ import { ACK, addressHex } from './Protocol.mjs'
 // One owner for every native-mode transport write. Controls retain their historical
 // immediate-send semantics, but reserve a response window from discovery.
 export default class TransmitCoordinator {
-    constructor(transport, { now = Date.now, diagnose = () => {}, onControl = () => {}, onPoll = () => {} } = {}) {
+    constructor(transport, { now = Date.now, diagnose = () => {}, onControl = () => {}, onPoll = () => {}, allowDiscovery = () => true, onDiscoverySent = () => {}, onControlSent = () => {} } = {}) {
         this.transport = transport
         this.now = now
         this.diagnose = diagnose
         this.onControl = onControl
         this.onPoll = onPoll
+        this.allowDiscovery = allowDiscovery
+        this.onDiscoverySent = onDiscoverySent
+        this.onControlSent = onControlSent
         this.needsStatusPoll = false
         this.queue = []
         this.writing = false
@@ -39,6 +42,7 @@ export default class TransmitCoordinator {
             return Promise.resolve()
         }
         let bytes = ACK
+        let queryKind = null
         if (packet.poll) {
             const now = this.now()
             discovery?.advance?.(now)
@@ -48,10 +52,13 @@ export default class TransmitCoordinator {
                 // a fast name reply already made another query eligible.
                 this.needsStatusPoll = false
             } else if (now >= this.blockedUntil && !this.queue.some((q) => q.control)) {
-                const request = discovery?.nextRequest(now)
+                // Gate before nextRequest: blocked polls must not create pending
+                // requests, increment attempts, or consume an address.
+                const request = this.allowDiscovery(discovery, now) ? discovery?.nextRequest(now) : null
                 if (request) {
                     bytes = request
                     query = true
+                    queryKind = discovery?.pending?.kind ?? 'text'
                     this.needsStatusPoll = true
                 }
             }
@@ -59,15 +66,15 @@ export default class TransmitCoordinator {
         } else if (packet.kind === 'unknown' || packet.kind === 'poll' && !packet.poll) {
             this.diagnose('unsupported-control')
         }
-        return this.write(bytes)
+        return this.write(bytes, false, queryKind ? () => this.onDiscoverySent(queryKind, this.now()) : null)
     }
 
-    write(bytes, control = false) {
+    write(bytes, control = false, onSend = null) {
         if (this.closed || this.queue.length >= 128) {
             return Promise.reject(new Error('Transmit queue closed or full'))
         }
         return new Promise((resolve, reject) => {
-            const entry = { bytes, control, resolve, reject, generation: this.generation }
+            const entry = { bytes, control, onSend, resolve, reject, generation: this.generation }
             // Never reorder an already selected poll response; it owns that poll slot.
             this.queue.push(entry)
             this.drain()
@@ -88,7 +95,9 @@ export default class TransmitCoordinator {
             try {
                 if (entry.control) {
                     this.blockedUntil = this.now() + 4000
+                    this.onControlSent(this.now())
                 }
+                entry.onSend?.()
                 this.active = entry
                 await Promise.race([
                     this.transport.sendData(entry.bytes),

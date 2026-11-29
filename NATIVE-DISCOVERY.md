@@ -433,3 +433,71 @@ when their names happen to match. No name-based deduplication or speculative
 metadata reuse is introduced. The safe speedup removes redundant successful
 occupancy retries only. F23's regular slots can still lengthen total naming; actual
 freshness and timing must be checked on hardware before tuning that tradeoff.
+
+## Adaptive F23 follow-up: bursts followed by actual full refresh
+
+The original single ACK-only reservation is retained, but it is not sufficient
+proof that a real complex400 returned cyclic blocks. A panel can require several
+consecutive ACK-only poll opportunities. The new gate is evaluated on the genuine
+poll path **before** `nextRequest` can create pending work or increment attempts.
+`advance` still runs on every poll, and incoming replies/errors are still processed,
+so a paused gate cannot leave a blocked pseudo-request or stop deadline handling.
+Controls keep their existing priority and immediate-send semantics.
+
+At most three actual text-query transmissions, including retries, form a burst.
+Each query still reserves its usual next ACK-only poll. After the third send, no
+further name query is permitted until real accepted cyclic input/output coverage
+has been received after the most recent query. Every discovered occupied address
+must be covered; a fresh heartbeat or one half of a split block is insufficient.
+Per-frame receive-order markers also exclude frames already queued before a query,
+even if they are processed afterwards. Arrival time, not delayed processing time,
+determines observation age. These markers are internal and add no MQTT fields.
+
+An age guard can end a burst sooner: no new name query is allowed when any required
+observation is missing or at least `min(panelTrafficTimeoutMs / 3, 20000)` ms old.
+The default budget is 20 seconds against the unchanged 60-second validity limit.
+Freshness is never extended, and names/occupancy never refresh state. A complete
+regular refresh can end a burst early too, allowing progress when normal status
+already flows. Occupancy bootstrap remains available with its existing bounded
+attempts. After bootstrap, names wait for real status rather than inventing values.
+
+A namespace with occupied points requires fresh coverage of **all** those points.
+A namespace with no discovered points is exempt only if the existing conservative
+complete namespace coverage proves it empty (65536 input bits or the supported
+640-bit output window, all unoccupied and no conflict). Partial empty occupancy is
+not absence proof: that namespace still needs a real accepted regular-stream
+observation after the barrier and within the age budget. Unknown namespaces are
+not silently omitted. This can deliberately pause a panel that supplies neither
+such status nor evidence of emptiness.
+
+The gate sends no extra polls/writes and has no retry/logging timer. While waiting,
+normal polls receive ACKs, permitting consecutive free opportunities until the
+panel actually returns the required blocks. After a reasonable missing-status
+window (at least 60 seconds and the configured freshness limit), event-driven,
+rate-limited warnings make the safe pause visible. There is no degraded query retry
+that could recreate the demonstrated starvation. Controls remain available.
+MQTT reconnect does not reset the batch/barrier. Panel restart or transport/liveness
+invalidation resets it with the panel generation; controls require a post-control
+refresh before more names. A permanently absent regular stream can leave naming
+paused indefinitely, with truthful unknown/invalid states and explicit diagnostics.
+
+`Native gate:` reports only counts/ages: `event=paused/resumed/waiting/refreshed`,
+reason, current batch, bursts, full refreshes, required/after-barrier input/output
+coverage, missing count, oldest age, age budget and wait duration. Pause/resume are
+info, normal early refresh is debug, and prolonged waiting is a rate-limited warning.
+No point names, private states, new MQTT topics or payload fields are introduced.
+
+The pinned Rust reference still confirms SEND_NORM as the transmit slot and
+separates per-sensor cyclic freshness from link traffic. Its `advance_scan` has no
+comparable age/full-coverage gate, so it does not justify treating any fixed number
+of free polls as proof of a refresh. The new scheduling guarantee is conditional
+on actual accepted blocks, not on assumed hardware response timing. Anonymous TCP
+and serial models now require consecutive ACKs and split returns, in addition to
+covering missing data, age stops, retries, controls, reset/reconnect and shutdown.
+
+Compared with waiting for a full cycle after every name, batching can amortize that
+wait over two or three sends; the age guard or slow split returns can force fewer.
+Compared with the prior ineffective alternation, pauses may increase nominal scan
+time but prevent name traffic from starving regular state. No actual duration or
+hardware success is claimed. The independent F16 deletion gate and separate
+reporting/bypass naming remain unchanged.

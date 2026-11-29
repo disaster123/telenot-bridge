@@ -502,6 +502,8 @@ it('F17 replays JSON and scalar state on MQTT reconnect without GMS rediscovery 
         await panel.socketHandler.handleData(encodeFrame([0x73, 2, 5, 0x24, 0, 0, 0, 1, 0xfe]))
         await jest.advanceTimersByTimeAsync(1001)
         const count = panel.socketManager.sendData.mock.calls.length
+        const gateBeforeReconnect = {batch: panel.native.nameGate.batch, waiting: panel.native.nameGate.waiting,
+            checkpoint: panel.native.nameGate.checkpoint, bursts: panel.native.nameGate.bursts}
         client.connected = false
         client.emit('offline')
         client.connected = true
@@ -511,6 +513,8 @@ it('F17 replays JSON and scalar state on MQTT reconnect without GMS rediscovery 
         const topic = `${config.Connection.mqttConfig.publishTopic}/native/points/0000/state`
         expect(JSON.parse(client.publish.mock.calls.filter(([t]) => t === topic).at(-1)[1])).toMatchObject({valid: true, state: 'ON'})
         expect(panel.native.discovery.attempts).toBe(1)
+        expect({batch: panel.native.nameGate.batch, waiting: panel.native.nameGate.waiting,
+            checkpoint: panel.native.nameGate.checkpoint, bursts: panel.native.nameGate.bursts}).toEqual(gateBeforeReconnect)
         const scalar = `${config.Connection.mqttConfig.publishTopic}/native/inputs/0000`
         await handler.flushPublication(`${scalar}/state`)
         expect(client.publish.mock.calls.filter(([t]) => t === `${scalar}/state`).at(-1)[1]).toBe('ON')

@@ -488,7 +488,7 @@ class SocketHandler {
                 this.socketManager.restartConnection()
                 return
             }
-            this.frames.push(frame)
+            this.frames.push({frame, receipt: this.telenot.native?.receive()})
             this.telenot.mqttHandler.markPanelTraffic?.()
         })
         if (overflow) {
@@ -513,7 +513,7 @@ class SocketHandler {
 
     async processFrames() {
         while (!this.closed && this.frames.length) {
-            const frame = this.frames.shift()
+            const {frame, receipt} = this.frames.shift()
             const generation = this.generation
             try {
                 // Every validated frame has historically received this ACK,
@@ -521,7 +521,7 @@ class SocketHandler {
                 if (this.telenot.native) {
                     let packet
                     try {
-                        packet = this.telenot.native.observe(frame)
+                        packet = this.telenot.native.observe(frame, receipt)
                     } catch (error) {
                         this.logger.warn(`Invalid native records: ${error.message}`)
                         packet = {kind: 'unknown', poll: false, records: []}

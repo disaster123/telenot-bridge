@@ -1,4 +1,5 @@
 import Discovery from './Discovery.mjs'
+import NameTrafficGate from './NameTrafficGate.mjs'
 import AddressStateStore from './AddressStateStore.mjs'
 import NativePublisher from './NativePublisher.mjs'
 import TransmitCoordinator from './TransmitCoordinator.mjs'
@@ -39,7 +40,16 @@ export default class NativeRuntime {
             series.lastAt = block.at
         }})
         this.publisher = new NativePublisher(service.mqttHandler, config.Connection.mqttConfig.publishTopic, {diagnose})
+        this.nameGate = new NameTrafficGate(this.store, {report: event => {
+            const level = event.event === 'waiting' ? 'warn' : event.event === 'refreshed' ? 'debug' : 'info'
+            const input = event.inputs
+            const output = event.outputs
+            service.logger[level](`Native gate: generation=${this.store.generation} event=${event.event} reason=${event.reason ?? 'regular'} batch=${event.batch} bursts=${event.bursts} refreshes=${event.refreshes} input_required=${input.required} input_after=${input.after} output_required=${output.required} output_after=${output.after} missing=${event.missing} oldest_ms=${event.oldestMs} budget_ms=${event.ageBudgetMs} wait_ms=${event.waitMs}`)
+        }})
         this.coordinator = new TransmitCoordinator(service.socketManager, {diagnose,
+            allowDiscovery: (discovery, now) => this.nameGate.allow(discovery, now),
+            onDiscoverySent: (kind, now) => this.nameGate.sent(kind, now),
+            onControlSent: now => this.nameGate.requireRefresh(now, 'control'),
             onControl: () => this.discovery.preempt(Date.now()),
             onPoll: ({query}) => {
                 this.traffic[query ? 'queryPolls' : 'ackPolls']++
@@ -54,7 +64,11 @@ export default class NativeRuntime {
         this.schedule()
     }
 
-    observe(frame) {
+    receive() {
+        return this.store.receipt()
+    }
+
+    observe(frame, receipt = null) {
         const packet = parseFrame(frame)
         if (packet.kind === 'data' && packet.records.some(r => r.kind === 'message' && r.restart && r.device === 0)) {
             this.invalidate('panel-restart')
@@ -64,7 +78,7 @@ export default class NativeRuntime {
         clearTimeout(this.liveTimer)
         this.liveTimer = setTimeout(() => this.invalidate('panel-liveness-timeout'), this.store.freshnessMs)
         this.liveTimer.unref?.()
-        this.store.ingest(packet)
+        this.store.ingest(packet, receipt)
         this.discovery.ingest(packet, Date.now())
         this.schedule()
         return packet
@@ -79,6 +93,7 @@ export default class NativeRuntime {
         this.updateTimer = setTimeout(() => {
             this.updateTimer = null
             if (!this.closed) {
+                this.nameGate.observe(this.discovery)
                 this.publisher.snapshot(this.discovery, this.store, this.live)
                 this.publishAlarm()
                 this.logProgress()
@@ -181,6 +196,7 @@ export default class NativeRuntime {
         // late replies from the previous transport/panel generation.
         this.discovery.notBefore = Date.now() + 4000
         this.store.reset()
+        this.nameGate.reset()
         this.publisher.invalidate(this.store.generation)
         if (this.usesNativeAlarm) {
             this.service.stateManager.recordAlarmState(null)
