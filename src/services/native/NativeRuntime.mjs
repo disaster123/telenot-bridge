@@ -50,7 +50,9 @@ export default class NativeRuntime {
             series.blocks++
             series.lastAt = block.at
         }})
-        this.publisher = new NativePublisher(service.mqttHandler, config.Connection.mqttConfig.publishTopic, {diagnose})
+        this.publisher = new NativePublisher(service.mqttHandler, config.Connection.mqttConfig.publishTopic, {
+            diagnose, report: message => service.logger.info(`Native discovery: ${message}`),
+        })
         this.nameGate = new NameTrafficGate(this.store, {report: event => {
             const level = event.event === 'waiting' ? 'warn' : event.event === 'refreshed' ? 'debug' : 'info'
             const input = event.inputs

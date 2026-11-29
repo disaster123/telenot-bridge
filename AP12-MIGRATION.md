@@ -159,9 +159,11 @@ ioBroker objects or user automations: handle those manually after verification.
 ## Subsequent PR #2 follow-up impact
 
 No newly required environment variables or static config. Existing MQTT leaf paths,
-German groups, control payloads and serial/TCP selection remain. Broker ACLs must
-allow exact inventory and internal `native/_recovery` subscriptions/publications;
-new journal/readable publication fails closed until the ordering barrier completes.
+German groups, control payloads and serial/TCP selection remain. The short-lived
+MQTT 5 reader uses the existing broker settings and requires QoS 1 access to the
+exact inventory. The ordered-broker fallback also uses `native/_recovery`.
+For ioBroker server mode, enable **Publish states on subscribe**. Upgrade the bridge
+without deleting the existing retained inventory.
 See [broker guarantees/limits](REVIEW-FOLLOWUPS.md), including verification required
 for other broker implementations. Do not manually clear inventory to bypass a
 recovery diagnostic. Optional validated namespace-history fields extend schema 1;

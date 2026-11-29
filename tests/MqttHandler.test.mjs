@@ -5,20 +5,29 @@ import config from '../src/config.mjs'
 const mqtt = { connect: jest.fn() }
 jest.unstable_mockModule('mqtt', () => ({ default: mqtt }))
 const { default: MqttHandler } = await import('../src/services/mqtt/MqttHandler.mjs')
-let client, handler, logger
+let client, handler, logger, retainedRead
 beforeEach(() => {
     client = new EventEmitter()
     client.connected = false
-    client.publish = jest.fn((topic, message, options, callback) => {
-        if (topic.endsWith('/_recovery') && !options.retain) {
-            Promise.resolve().then(() => client.emit('message', topic, Buffer.from(message), {retain: false}))
-        }
-        callback?.()
-    })
+    client.publish = jest.fn((topic, message, options, callback) => callback?.())
     client.subscribe = jest.fn((topic, options, callback) => (callback ?? options)())
     client.end = jest.fn((force, callback) => callback?.())
     logger = Object.fromEntries(['info', 'error', 'warn', 'debug'].map((key) => [key, jest.fn()]))
-    mqtt.connect.mockReset().mockReturnValue(client)
+    retainedRead = (reader, topic) => reader.emit('message', topic, Buffer.alloc(0), {retain: true, qos: 1})
+    mqtt.connect.mockReset().mockImplementation((url, options) => {
+        if (typeof url === 'string') {
+            client.options = options
+            return client
+        }
+        const reader = new EventEmitter()
+        reader.subscribe = jest.fn((topic, options, callback) => {
+            callback(null, [{topic, qos: 1}])
+            retainedRead(reader, topic)
+        })
+        reader.end = jest.fn()
+        Promise.resolve().then(() => reader.emit('connect'))
+        return reader
+    })
     handler = new MqttHandler(logger)
 })
 
@@ -28,6 +37,74 @@ async function start() {
     client.emit('connect')
     await ready
 }
+
+it('F20 recovers delayed ioBroker inventory without a self-echo or an unsafe early cross-client barrier', async () => {
+    const {default: Publisher} = await import('../src/services/native/NativePublisher.mjs')
+    const {default: Discovery} = await import('../src/services/native/Discovery.mjs')
+    const {default: Store} = await import('../src/services/native/AddressStateStore.mjs')
+    await start()
+    const publisher = new Publisher(handler, 'example')
+    const discovery = new Discovery()
+    const store = new Store()
+    discovery.occupancy.ingest({occupancy: true, device: 0, address: 0, ext: 0x71, bits: Buffer.from([254])})
+    Object.assign(discovery.points.get(0), {name: 'Example', nameStatus: 'known'})
+    const inventoryTopic = `${publisher.base}/inventory`
+    const probeTopic = `${publisher.base}/_recovery`
+    const prior = JSON.stringify({schema: 1, panel: 'complex400', scope: publisher.base, points: [], cleanupAddresses: [7]})
+    const retained = {retain: true, qos: 1}
+    const handleCommand = jest.fn()
+    handler.setTelenotInstance({commandHandler: {handleCommand}})
+    let reader
+    let storedProbe
+    retainedRead = (connection, topic) => {
+        reader = connection
+        if (topic === probeTopic) {
+            const id = connection.subscribe.mock.calls.at(-1)[1].properties.subscriptionIdentifier
+            connection.emit('message', topic, Buffer.from(storedProbe), {...retained, properties: {subscriptionIdentifier: id}})
+        }
+    }
+    client.publish.mockImplementation((topic, value, options, callback) => {
+        callback?.()
+        if (topic === probeTopic) {
+            storedProbe = value // ioBroker stores nonretained values too.
+            if (!options.retain) {
+                reader.emit('message', topic, Buffer.from(value), {qos: 1, retain: false, properties: {subscriptionIdentifier: 2}})
+            }
+        }
+    })
+    try {
+        publisher.start()
+        publisher.snapshot(discovery, store, true)
+        await jest.advanceTimersByTimeAsync(1400)
+        expect(mqtt.connect.mock.calls[1][0]).toMatchObject({protocolVersion: 5, reconnectPeriod: 0, will: undefined})
+        expect(mqtt.connect.mock.calls[1][0].clientId).not.toBe(client.options.clientId)
+        expect(reader.subscribe.mock.calls.map(([topic]) => topic)).toEqual([inventoryTopic, probeTopic, probeTopic])
+        reader.emit('message', config.Connection.mqttConfig.commandTopic, Buffer.from('ARM_NIGHT'), {qos: 1, retain: false})
+        expect(handleCommand).not.toHaveBeenCalled()
+        expect(publisher.ready).toBe(false)
+        expect(client.publish.mock.calls.some(([topic]) => topic === inventoryTopic ||
+            topic.startsWith(`${publisher.base}/points/`) || topic.startsWith(`${publisher.base}/Lesbar/`))).toBe(false)
+
+        reader.emit('message', inventoryTopic, Buffer.from(prior), retained)
+        await jest.advanceTimersByTimeAsync(0)
+        expect(publisher.ready).toBe(true)
+        expect(publisher.inventory.cleanupAddresses).toContain(7)
+        expect(client.publish.mock.calls.some(([topic]) => topic === `${publisher.base}/points/0000/state`)).toBe(true)
+        expect(reader.end).toHaveBeenCalledTimes(1)
+
+        const staleReader = reader
+        client.connected = false; client.emit('offline')
+        client.connected = true; client.emit('connect')
+        await jest.advanceTimersByTimeAsync(0)
+        staleReader.emit('message', inventoryTopic, Buffer.from(prior), retained)
+        expect(publisher.ready).toBe(false)
+        reader.emit('message', inventoryTopic, Buffer.from(prior), retained)
+        await jest.advanceTimersByTimeAsync(0)
+        expect(publisher.ready).toBe(true)
+    } finally {
+        publisher.close(); store.close(); await handler.close()
+    }
+})
 
 describe('F04 MQTT lifecycle', () => {
     it('keeps one client and publisher through repeated disconnect and reconnect events', async () => {
@@ -578,9 +655,6 @@ it('AP13 journals readable renames across MQTT epochs, cancels exact old paths a
         let late
         let hold = true
         client.publish.mockImplementation((topic, value, options, cb) => {
-            if (topic.endsWith('/_recovery')) {
-                Promise.resolve().then(() => client.emit('message', topic, Buffer.from(value), {retain: false}))
-            }
             if (topic === inventory && hold) {hold = false; late = cb}
             else cb?.()
         })

@@ -2,6 +2,7 @@ import { jest, describe, it, expect, afterEach } from '@jest/globals'
 import config from '../src/config.mjs'
 import Telenot from '../src/services/telenot/TelenotService.mjs'
 import { encodeFrame, encodeQuery, ACK } from '../src/services/native/Protocol.mjs'
+import {recoveryReader} from './helpers/recovery.mjs'
 const panels = []
 afterEach(async () => {
     for (const p of panels.splice(0)) await p.close()
@@ -11,7 +12,7 @@ function panel() {
     const logger = Object.fromEntries(['info', 'error', 'warn', 'debug', 'verbose'].map(k => [k, jest.fn()]))
     const mqtt = {queuePublish: jest.fn(), publish: jest.fn().mockResolvedValue(), subscribe: jest.fn().mockResolvedValue(),
         onMessage: jest.fn(), removeAllListeners: jest.fn(), onConnected: jest.fn(() => () => {}),
-        isConnected: () => true, forgetPublications: jest.fn(), removeMessageListener: jest.fn()}
+        isConnected: () => true, forgetPublications: jest.fn(), removeMessageListener: jest.fn(), openRecoveryReader: recoveryReader}
     const p = new Telenot(logger, mqtt)
     panels.push(p)
     p.socketManager.sendData = jest.fn().mockResolvedValue()
@@ -26,13 +27,7 @@ describe('automatic native lifecycle', () => {
     it('keeps wire traffic moving while early cyclic state waits for the inventory ACK', async () => {
         const {p, mqtt, send} = panel()
         let acknowledge
-        mqtt.publish.mockImplementation(async (topic, value) => {
-            if (topic.endsWith('/_recovery')) {
-                p.native.publisher.receiveInventory(topic, value, {retain: false})
-            } else {
-                await new Promise(resolve => { acknowledge = resolve })
-            }
-        })
+        mqtt.publish.mockImplementation(() => new Promise(resolve => { acknowledge = resolve }))
         await p.init()
         await p.socketHandler.handleData(block(0, 1, [0x7f], 0x10))
         expect(send).toHaveBeenLastCalledWith(ACK)

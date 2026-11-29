@@ -27,37 +27,50 @@ Validation: full Jest 252 tests/28 suites, lint, diff check for this package.
 
 ## F2 / F4: retained recovery and connected retries
 
-No timer or SUBACK means "no retained inventory". Inventory and point-topic writes
-wait for journal recovery. Panel traffic and current-state ingestion continue.
-The bridge subscribes to its exact inventory at QoS1, then to the fixed
-internal `<publishTopic>/native/_recovery` topic at QoS1, and publishes a uniquely
-correlated **nonretained** nonce there. Both its current-epoch echo and PUBACK are
-required. The probe never changes/deletes the broker's retained inventory and is
-not a new state/control contract. No new service, database or environment variable.
-ACLs must permit subscribing/publishing this owned native subtree; denial fails closed.
+No timer or SUBACK means that an inventory is empty. A clean, read-only MQTT 5
+connection uses the main connection's endpoint, transport and credentials with a
+separate client ID. It subscribes at QoS 1 to the exact native inventory. A
+retained QoS 1 value plus the subscription grant proves the current journal.
+ioBroker can explicitly return an empty retained payload for a missing value.
+The normal ioBroker path publishes no probe and closes the reader after recovery.
+Neither the temporary reader nor its retries subscribe to commands.
 
-This barrier depends on a broker enqueuing retained messages while processing the
-inventory subscription, ahead of subsequent live probe messages to that connection,
-and maintaining its outgoing delivery order at QoS1. This is verified against
-Mosquitto 2.0.21 and inspected in its tagged `handle_subscribe.c` (`retain__queue`
-before `send__suback`), `retain.c` and outgoing queues in `database.c`:
-[primary source](https://github.com/eclipse-mosquitto/mosquitto/tree/v2.0.21/src).
-The installed MQTT.js subscription callbacks/grants and nonretained QoS1 publish
-completion are used; downgraded/rejected subscriptions fail closed.
+ioBroker's direct server forwarding can exclude the publishing client. The
+`onchange` setting controls that forwarding path. Exact
+retained subscriptions schedule delivery after SUBACK, and a cold topic lookup
+can take longer than another topic's lookup. A live cross-client probe alone
+therefore cannot establish an empty ioBroker inventory. These paths were checked
+against [ioBroker MQTT 9.3.0 forwarding](https://github.com/ioBroker/ioBroker.mqtt/blob/0ba5bd64d0b0ee252038555d59be3db89bf2043c/src/lib/MQTTServer.ts#L588-L602),
+[exact subscription replay](https://github.com/ioBroker/ioBroker.mqtt/blob/0ba5bd64d0b0ee252038555d59be3db89bf2043c/src/lib/MQTTServer.ts#L3073-L3118)
+and [QoS and retain handling](https://github.com/ioBroker/ioBroker.mqtt/blob/0ba5bd64d0b0ee252038555d59be3db89bf2043c/src/lib/MQTTServer.ts#L1161-L1186).
+Enable the adapter setting **Publish states on subscribe** (`publishOnSubscribe`).
+Inventory and the optional probe must be outside ignored and binary topic rules.
+Keep **Publish messages without "retain" flag** off for the main MQTT 3.1.1
+command connection so retained command replays stay identifiable. Recovery uses
+MQTT 5 on the separate reader and requires a QoS 1 grant. ioBroker MQTT
+8.1.5 and 9.3.0 were tested. Releases without MQTT 5 support cannot open this
+reader. An instance name such
+as `mqtt.5` does not identify the installed adapter release.
 
-[MQTT 3.1.1 sections 3.3.1, 3.8.4, 4.6](https://docs.oasis-open.org/mqtt/mqtt/v3.1.1/os/mqtt-v3.1.1-os.html)
-require retained delivery on subscription and define ordered topics, but provide no
-universal retained-exists/completion signal or blanket ordering guarantee across
-arbitrary brokers/plugins/topics. Do not claim this barrier proves absence under
-arbitrary broker behavior. Alternative brokers/plugins/bridges require verifying
-that ordering before deployment. Missing echo/ACK or ACL failure keeps publication
-paused, with count-only diagnostics and a nonretained probe retry every 10 seconds.
-Malformed retained journals fail closed for the current MQTT connection epoch.
-After reconnect the bridge validates the retained inventory again and requires a
-new probe barrier. An unexpected unseen retained journal
-arriving after the barrier is an ordering violation: publication pauses visibly and
-valid old knowledge is merged. Duplicate known retained packets are harmless. A
-protocol-violating delayed journal cannot be anticipated before it arrives.
+When no retained inventory arrives, a fallback for ordered brokers uses only the
+existing `native/_recovery` topic. The main client writes a retained baseline,
+then a different nonretained value. The reader must get that second value live
+after subscribing to inventory and see the original retained baseline on a new
+probe subscription. The protocol checks the corresponding QoS 1 grants, PUBACKs,
+retain flags and probe subscription identifiers. A broker that stores the live
+probe as the retained value still needs an explicit inventory reply. The bridge
+clears the fallback probe value after successful recovery. Brokers may keep a
+probe object or a client record after the value or connection is gone.
+
+The fallback depends on the broker queuing retained inventory before forwarding
+later live traffic to the reader. This behavior was verified on Mosquitto 2.0.21.
+See [Mosquitto's retained enqueue and SUBACK](https://github.com/eclipse-mosquitto/mosquitto/blob/v2.0.21/src/handle_subscribe.c#L198-L238).
+The readback challenge checks retention semantics; MQTT does not guarantee
+cross-topic enqueue order. Alternate brokers and plugins need the same ordering
+verified. An unsupported reader protocol, denied QoS grant, missing retained
+evidence or timeout leaves the journal paused. Attempts are bounded to ten
+seconds. A malformed journal blocks that epoch; a new connection validates it
+again. No empty-broker decision relies on elapsed time alone.
 
 Every reconnect blocks inventory replay until re-recovery; local prior cleanup
 knowledge is preserved and merged with validated broker metadata. Stale epoch/nonce
@@ -86,14 +99,11 @@ advancing the retry deadline. A new panel generation or MQTT epoch resets it.
 Shutdown cancels timers and pending callbacks. A packet already accepted by the
 broker cannot be recalled; the acknowledged journal preserves recovery knowledge.
 
-Validation includes delayed subscription/retained delivery, empty broker, stale
-probe epochs, malformed/late journals, unchanged failed-state retry, reset/close
-cancellation, interrupted cleanup and inventory supersession. A separate local
-software smoke with actual Mosquitto 2.0.21 and installed MQTT.js verified a >1s
-delayed subscription preserving old journal knowledge, retained-before-probe order,
-reconnect re-recovery and empty-broker startup. This is broker software verification,
-not hardware or proof for other brokers. Full package totals are recorded in the
-final validation section after all follow-ups.
+ioBroker sends inbound PUBACK before its asynchronous storage operation. The
+bridge still requires that ACK before first writing any newly journaled paths.
+This protocol acknowledgment does not prove that ioBroker has committed the
+journal to disk, so broker-side crashes or storage failures can still lose
+accepted data. See [ioBroker inbound QoS 1](https://github.com/ioBroker/ioBroker.mqtt/blob/0ba5bd64d0b0ee252038555d59be3db89bf2043c/src/lib/MQTTServer.ts#L2792-L2818).
 
 ## F3 / F6: scoped absence proof and contradictions
 
@@ -261,6 +271,8 @@ limit. AP13 actual appearance and this consumer automation need local verificati
 ## Software validation
 
 The F1–F9 run had 274 tests across 32 suites. After F18–F19, 276 tests across
-32 suites passed, including TCP and serial adaptive name-burst tests.
-`npm run lint` and `git diff --check` passed. This run did not repeat the earlier
-Mosquitto smoke or use a real panel or ioBroker installation.
+32 suites passed. F20 passed 277 tests across 32 suites, including TCP and
+serial adaptive name-burst tests. `npm run lint` and `git diff --check` passed.
+Software smoke tests used ioBroker MQTT 8.1.5 and 9.3.0 server code with the
+upstream in-memory adapter simulator and an actual Mosquitto 2.0.21 process.
+No real panel or deployed ioBroker installation was used.

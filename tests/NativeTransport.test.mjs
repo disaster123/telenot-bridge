@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs'
 import net from 'node:net'
 import config from '../src/config.mjs'
 import { encodeFrame, encodeQuery, ACK } from '../src/services/native/Protocol.mjs'
+import {recoveryReader} from './helpers/recovery.mjs'
 const fixtures = JSON.parse(readFileSync(new URL('./fixtures/gms.json', import.meta.url)))
 let serial
 jest.unstable_mockModule('serialport', () => ({SerialPort: jest.fn(() => serial)}))
@@ -43,11 +44,9 @@ describe.each(['TCP', 'serial'])('native discovery over %s', transport => {
         const logger = Object.fromEntries(['info', 'warn', 'error', 'debug', 'verbose'].map(k => [k, jest.fn()]))
         const mqtt = {onMessage: jest.fn(), onConnected: jest.fn(() => () => {}), removeMessageListener: jest.fn(),
             subscribe: jest.fn().mockResolvedValue(), removeAllListeners: jest.fn(), queuePublish: jest.fn(),
-            publish: jest.fn().mockResolvedValue(), forgetPublications: jest.fn(), isConnected: () => true}
+            publish: jest.fn().mockResolvedValue(), forgetPublications: jest.fn(), isConnected: () => true,
+            openRecoveryReader: recoveryReader}
         p = new Telenot(logger, mqtt)
-        mqtt.publish.mockImplementation(async (topic, value) => {
-            if (topic.endsWith('/_recovery')) { p.native.publisher.receiveInventory(topic, value, {retain: false}) }
-        })
         await p.init()
         const w = transport === 'serial' ? serial : tcp
         if (transport === 'serial') w.emit('open')

@@ -12,7 +12,7 @@ function setup() {
         queuePublish: jest.fn((topic, value, options) => writes.push({topic, value, options, queued: true})),
         publish: jest.fn(async (topic, value, options) => {writes.push({topic, value, options, queued: false})}),
         isConnected: () => mqtt.connected, forgetPublications: jest.fn(), subscribe: jest.fn().mockResolvedValue(),
-        onMessage: jest.fn(), removeMessageListener: jest.fn(),
+        openRecoveryReader: jest.fn(receive => {mqtt.readInventory = receive; return {close() {}, subscribe: async () => true}}),
         onConnected: jest.fn(cb => {mqtt.reconnect = cb; return () => {}})}
     const diagnose = jest.fn()
     const p = new Publisher(mqtt, 'anonymous', {diagnose})
@@ -268,16 +268,14 @@ describe('AP13 readable rename and retained lifecycle', () => {
         expect(next.latest('Lesbar/Meldegruppen/Neu__0007')).toBe('ON')
     })
     it('does not allocate transient readable states before the retained inventory read finishes', async () => {
-        const {p, add, status, snapshot, latest, writes} = setup()
+        const {p, add, status, snapshot, latest, writes, mqtt} = setup()
         p.start()
         add(7, 0x71, 'Neu')
         status()
         await snapshot()
         expect(writes.some(w => w.topic.includes('/Lesbar/'))).toBe(false)
         const old = readableProfile({address: 7, ext: 0x71, device: 0, kind: 'input', name: 'Alt', nameStatus: 'known'})
-        p.receiveInventory(`${p.base}/inventory`, prior([old]), {retain: true})
-        for (let i = 0; i < 10; i++) await Promise.resolve()
-        p.receiveInventory(`${p.base}/_recovery`, p.recovery.token, {retain: false})
+        mqtt.readInventory(`${p.base}/inventory`, prior([old]), {retain: true, qos: 1})
         await settle(p)
         expect(latest('Lesbar/Meldegruppen/Neu__0007')).toBe('ON')
         expect(p.inventory.readablePoints.map(readableKey)).toEqual(['Lesbar/Meldegruppen/Neu__0007'])

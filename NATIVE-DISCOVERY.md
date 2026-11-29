@@ -139,11 +139,11 @@ partial global coverage and stable text timeouts do not trigger recovery. See
 
 The bridge subscribes to its exact retained native inventory before replacing it.
 Journal recovery never treats a timeout or SUBACK as absence proof. Before any
-inventory or point-topic publication, the exact inventory subscription at QoS1
-and a nonretained nonce barrier must finish. New technical and readable paths
-also wait for acknowledgment of the same retained inventory. MQTT reconnect
-repeats recovery. See [journal guarantees and broker limits](REVIEW-FOLLOWUPS.md).
-Panel traffic and technical current-state ingestion never wait for this barrier.
+inventory or point-topic publication, a temporary MQTT 5 reader must confirm
+the exact retained inventory at QoS 1 or verify ordered broker replay. New
+technical and readable paths also wait for acknowledgment of the same retained
+inventory. MQTT reconnect repeats recovery. Panel traffic and state ingestion
+continue during recovery. See [journal guarantees and broker limits](REVIEW-FOLLOWUPS.md).
 
 Receiving both extensions does **not** prove complete coverage. Coverage is counted
 per address across all blocks. The reference establishes the output window
@@ -561,9 +561,9 @@ about startup timeout, global-only deletion and per-frame full snapshot work.
 Existing technical/readable leaf contracts remain. Inventory gains optional
 `pointProfiles` / `unscopedAddresses` cleanup metadata; contradictory points carry
 additive `occupancyConflict: true` and invalid/null state with untrusted names cleared.
-No new required environment variables. The nonretained internal `_recovery` probe
-requires native-subtree subscribe/publish ACLs and verified broker ordering; no
-retained inventory is overwritten on timeout/denial. Connected retained publication
+No new required environment variables. The internal `_recovery` fallback requires
+native-subtree subscribe/publish ACLs and verified broker ordering. A timeout or
+denial leaves the existing retained inventory intact. Connected retained publication
 and journal failures retry current desired state with capped backoff and epoch guards.
 Consumers, including ioBroker, must combine global LWT availability and their broker
 connection with native validity/generation; see the F9 pseudocode. Abrupt process

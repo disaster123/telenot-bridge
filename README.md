@@ -138,7 +138,7 @@ configure command publishers never to retain commands.
 PR #2 [F1–F9 implementation/verification notes](REVIEW-FOLLOWUPS.md) describe the
 retained-journal recovery barrier, broker ordering requirement/ACLs, connected retry,
 per-address absence proof, conflict quarantine, bounded acquisition recovery and
-cached state work. No new environment variables. Retained journals add optional
-namespace history; unobserved addresses remain protected. The internal nonretained
-`native/_recovery` nonce is not a state topic or control action. Alternative broker
-ordering and new hardware behavior remain verification items; the PR stays open.
+cached state work. No new environment variables. Recovery uses a temporary
+MQTT 5 reader and the existing inventory. The internal `native/_recovery` topic
+is reserved for the ordered-broker fallback. ioBroker normally replies directly
+when **Publish states on subscribe** is enabled. See the recovery notes for broker limits.

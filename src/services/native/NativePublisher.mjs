@@ -4,10 +4,11 @@ import { MAX_READABLE_POINTS, readableProfile, validReadableProfile, readableKey
 import { scalarProfile, validScalarProfile, profileKey, scalarPrefix, scalarFields, scalarValues, reportingAreaBypass } from './ScalarPoints.mjs'
 
 export default class NativePublisher {
-    constructor(mqtt, publishTopic, { diagnose = () => {} } = {}) {
+    constructor(mqtt, publishTopic, {diagnose = () => {}, report = () => {}} = {}) {
         this.mqtt = mqtt
         this.base = `${publishTopic}/native`
         this.diagnose = diagnose
+        this.report = report
         this.last = new Map()
         this.known = new Map()
         this.validAddresses = new Set()
@@ -328,27 +329,6 @@ export default class NativePublisher {
             const discoveryText = this.last.get(`${this.base}/discovery`)
             if (this.resetRecoveryEpoch()) { this.prepareReplay(discoveryText) }
         })
-        this.receiveInventory = (topic, message, packet) => {
-            if (this.closed || !this.mqtt.isConnected()) { return }
-            if (topic === `${this.base}/inventory` && packet?.retain) {
-                const hash = createHash('sha256').update(message).digest('hex')
-                if (this.ready) {
-                    if (this.priorHashes.has(hash)) { return }
-                    this.rejectRecovery()
-                    this.diagnose('inventory-recovery-ordering-violation: publication paused')
-                }
-                if (!this.readPrior(message)) {
-                    this.rejectRecovery()
-                } else if (this.priorHashes.size < 32) {
-                    this.priorHashes.add(hash)
-                }
-            } else if (topic === `${this.base}/_recovery` && !packet?.retain &&
-                this.recovery && message === this.recovery.token && this.recovery.epoch === this.mqtt.connectionEpoch) {
-                this.recovery.echo = true
-                this.finishRead()
-            }
-        }
-        this.mqtt.onMessage(this.receiveInventory)
         this.removeConnected = this.mqtt.onConnected(() => {
             this.cleanupRequested = true
             this.beginRecovery()
@@ -361,12 +341,12 @@ export default class NativePublisher {
         if (this.priorEpoch === epoch) { return false }
         this.priorEpoch = epoch
         this.priorHashes.clear()
+        this.stopRecoveryAttempt()
         this.recovery = null
         this.recoveryRejected = false
         this.ready = false
         this.technicalJournaled = false
         this.validAddresses.clear()
-        clearTimeout(this.readTimer)
         this.cancelCleanupRetry()
         // The new connection may point to an empty broker. Rebuild state only
         // after restoring this connection's journal or acknowledging a new one.
@@ -383,8 +363,8 @@ export default class NativePublisher {
         if (this.recoveryRejected) { return }
         this.recoveryRejected = true
         this.ready = false
+        this.stopRecoveryAttempt()
         this.recovery = null
-        clearTimeout(this.readTimer)
         this.cancelCleanupRetry()
         this.forgetJournalPublications()
         this.publishStatus()
@@ -396,38 +376,128 @@ export default class NativePublisher {
         this.last.clear()
     }
 
-    beginRecovery() {
+    stopRecoveryAttempt() {
+        clearTimeout(this.readTimer)
+        clearTimeout(this.recovery?.probeTimer)
+        this.recovery?.reader?.close()
+    }
+
+    recoveryCurrent(recovery) {
+        return !this.closed && !this.recoveryRejected && this.recovery === recovery &&
+            recovery.epoch === this.mqtt.connectionEpoch && this.mqtt.isConnected()
+    }
+
+    async beginRecovery() {
         if (this.closed || !this.mqtt.isConnected()) { return }
         this.resetRecoveryEpoch()
         if (this.ready || this.recoveryRejected) { return }
-        clearTimeout(this.readTimer)
+        this.stopRecoveryAttempt()
         this.mqtt.forgetPublications(`${this.base}/_recovery`, true)
-        const recovery = {epoch: this.mqtt.connectionEpoch, token: randomUUID(), echo: false, ack: false}
+        const recovery = {epoch: this.mqtt.connectionEpoch, waiting: 'no retained inventory or verified ordered replay'}
         this.recovery = recovery
-        const current = () => !this.closed && this.recovery === recovery &&
-            recovery.epoch === this.mqtt.connectionEpoch && this.mqtt.isConnected()
-        // A timeout never means an empty broker. Retry only the nonretained probe;
-        // all journal/new-readable publication remains blocked until its barrier.
         this.readTimer = setTimeout(() => {
-            if (!current()) { return }
-            this.diagnose('inventory-recovery-waiting: journal publication paused')
+            if (!this.recoveryCurrent(recovery) || this.ready) { return }
+            this.diagnose(`inventory-recovery-waiting: ${recovery.waiting}; journal publication paused`)
             this.beginRecovery()
         }, 10000)
         this.readTimer.unref?.()
-        ;(async () => {
-            await this.mqtt.subscribe(`${this.base}/inventory`, {qos: 1})
-            if (!current()) { return }
-            await this.mqtt.subscribe(`${this.base}/_recovery`, {qos: 1})
-            if (!current()) { return }
-            await this.mqtt.publish(`${this.base}/_recovery`, recovery.token,
-                {qos: 1, retain: false, payloadFormat: 'scalar'})
-            if (current()) {
-                recovery.ack = true
-                this.finishRead()
+        try {
+            recovery.reader = this.mqtt.openRecoveryReader(
+                (topic, message, packet) => this.receiveInventory(recovery, topic, message, packet),
+                reason => { recovery.waiting = reason },
+            )
+            if (!await recovery.reader.subscribe(`${this.base}/inventory`) || !this.recoveryCurrent(recovery)) { return }
+            recovery.subscribed = true
+            this.finishRead(recovery)
+            if (!this.ready) {
+                // Give a broker that sends an explicit empty inventory the first
+                // chance to answer. This delay never authorizes writing a journal.
+                recovery.probeTimer = setTimeout(() => this.startRecoveryProbe(recovery), 1000)
+                recovery.probeTimer.unref?.()
             }
-        })().catch(error => {
-            if (current()) { this.diagnose(`inventory-recovery-failed: ${error.message}`) }
-        })
+        } catch {
+            recovery.waiting = 'inventory reader or QoS 1 subscription failed'
+            recovery.reader?.close()
+        }
+    }
+
+    receiveInventory(recovery, topic, message, packet) {
+        if (!this.recoveryCurrent(recovery)) { return }
+        if (topic === `${this.base}/inventory`) {
+            if (!packet.retain || packet.qos !== 1) {
+                recovery.unqualifiedInventory = true
+                recovery.waiting = 'inventory arrived without retained QoS 1 delivery'
+                return
+            }
+            const hash = createHash('sha256').update(message).digest('hex')
+            if (this.ready) {
+                if (this.priorHashes.has(hash)) { return }
+                this.rejectRecovery()
+                this.diagnose('inventory-recovery-ordering-violation: publication paused')
+            }
+            if (message.length && !this.readPrior(message)) {
+                this.rejectRecovery()
+                return
+            }
+            if (this.priorHashes.size < 32) { this.priorHashes.add(hash) }
+            recovery.journal = message.length ? 'retained inventory restored' : 'explicit empty inventory'
+            this.finishRead(recovery)
+        } else if (topic === `${this.base}/_recovery` && packet.qos === 1 && recovery.probe && !this.ready) {
+            this.receiveRecoveryProbe(recovery, message, packet)
+        }
+    }
+
+    async startRecoveryProbe(recovery) {
+        if (!this.recoveryCurrent(recovery) || this.ready) { return }
+        const probe = {stored: randomUUID(), live: randomUUID()}
+        recovery.probe = probe
+        try {
+            await this.mqtt.publish(`${this.base}/_recovery`, probe.stored,
+                {qos: 1, retain: true, payloadFormat: 'scalar'}, {retry: false})
+            if (!this.recoveryCurrent(recovery) || this.ready) { return }
+            probe.subscribed = await recovery.reader.subscribe(`${this.base}/_recovery`, 2)
+            this.advanceRecoveryProbe(recovery)
+        } catch {
+            recovery.waiting = 'retained probe publication or QoS 1 subscription failed'
+        }
+    }
+
+    receiveRecoveryProbe(recovery, message, packet) {
+        const probe = recovery.probe
+        const id = packet.properties?.subscriptionIdentifier
+        if (packet.retain && id === 2 && message === probe.stored) { probe.baseline = true }
+        if (!packet.retain && id === 2 && message === probe.live && probe.sent) { probe.forwarded = true }
+        if (packet.retain && id === 3 && probe.verifying) {
+            if (message === probe.stored) { probe.replayed = true }
+            if (message === probe.live) {
+                probe.storesLive = true
+                recovery.waiting = 'broker stores nonretained probes; retained inventory required'
+            }
+        }
+        this.advanceRecoveryProbe(recovery)
+        this.finishRead(recovery)
+    }
+
+    async advanceRecoveryProbe(recovery) {
+        if (!this.recoveryCurrent(recovery) || this.ready) { return }
+        const probe = recovery.probe
+        try {
+            if (probe.subscribed && probe.baseline && !probe.sent) {
+                probe.sent = true
+                await this.mqtt.publish(`${this.base}/_recovery`, probe.live,
+                    {qos: 1, retain: false, payloadFormat: 'scalar'})
+                probe.ack = true
+            }
+            if (this.recoveryCurrent(recovery) && !this.ready && probe.ack && probe.forwarded && !probe.verifying) {
+                // A live delivery alone can overtake ioBroker's subscription replay.
+                // Check that it left the baseline retained value intact first.
+                probe.verifying = true
+                probe.verified = await recovery.reader.subscribe(`${this.base}/_recovery`, 3)
+                this.finishRead(recovery)
+            }
+        } catch {
+            recovery.waiting = 'live probe publication or replay verification failed'
+        }
     }
 
     readPrior(message) {
@@ -435,7 +505,9 @@ export default class NativePublisher {
             if (message.length > 32 * 1024 * 1024) {
                 throw new Error('Oversized retained inventory')
             }
-            const prior = JSON.parse(message)
+            let prior
+            try { prior = JSON.parse(message) }
+            catch { throw new Error('Invalid JSON in retained inventory') }
             if (prior.schema !== 1 || prior.panel !== 'complex400' || prior.scope !== this.base ||
                 !Array.isArray(prior.points) || prior.points.length > 65536 ||
                 !Array.isArray(prior.cleanupAddresses ?? []) || (prior.cleanupAddresses?.length ?? 0) > 65536) {
@@ -515,11 +587,18 @@ export default class NativePublisher {
         }
     }
 
-    finishRead() {
-        if (this.closed || this.ready || this.recoveryRejected || !this.recovery?.echo || !this.recovery.ack ||
-            this.recovery.epoch !== this.mqtt.connectionEpoch || !this.mqtt.isConnected()) { return }
-        clearTimeout(this.readTimer)
+    finishRead(recovery) {
+        if (!this.recoveryCurrent(recovery) || this.ready || !recovery.subscribed) { return }
+        const probe = recovery.probe
+        const orderedReplay = !recovery.unqualifiedInventory && probe?.verified && probe.replayed && !probe.storesLive
+        if (!recovery.journal && !orderedReplay) { return }
+        this.stopRecoveryAttempt()
         this.ready = true
+        this.report(`inventory-recovery-complete: ${recovery.journal ?? 'ordered replay verified'}`)
+        if (probe) {
+            this.mqtt.publish(`${this.base}/_recovery`, Buffer.alloc(0), {qos: 1, retain: true}, {retry: false})
+                .catch(() => this.diagnose('inventory-recovery-probe-clear-failed'))
+        }
         this.planReadable()
         this.refreshJournaledStates()
         if (this.inventory) {
@@ -780,10 +859,9 @@ export default class NativePublisher {
     close() {
         this.closed = true
         this.revision++
-        clearTimeout(this.readTimer)
+        this.stopRecoveryAttempt()
         this.cancelCleanupRetry()
         this.removeConnected?.()
         this.removeBeforeReplay?.()
-        this.mqtt.removeMessageListener?.(this.receiveInventory)
     }
 }

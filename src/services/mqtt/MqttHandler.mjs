@@ -1,4 +1,5 @@
 import mqtt from 'mqtt'
+import {randomBytes} from 'node:crypto'
 import config from '../../config.mjs'
 import MqttPublisher, { mqttShutdownError, mqttSupersededError } from './MqttPublisher.mjs'
 
@@ -136,6 +137,7 @@ class MqttHandler {
                     this.retryTimer = null
                     this.retryTopics.clear()
                     this._isConnected = false
+                    this.stopRecoveryReader?.()
                     this.mqttPublisher.cancelPending(new Error('MQTT connection lost'))
                     this.logger.info(`MQTT connection ${event}`)
                     if (!connectedOnce && !this.closing) {
@@ -261,6 +263,53 @@ class MqttHandler {
             }
         })
         return subscription
+    }
+
+    openRecoveryReader(receive, reportError) {
+        this.stopRecoveryReader?.()
+        const {query, ...options} = this.mqttClient.options
+        const readerQuery = {...query}
+        delete readerQuery.clientId // A URL query must not replace the reader ID with the main client's ID.
+        this.recoveryClientId ??= `tbr${randomBytes(10).toString('hex')}`
+        const client = mqtt.connect({...options, query: readerQuery, clientId: this.recoveryClientId,
+            protocolVersion: 5, clean: true, will: undefined, reconnectPeriod: 0, resubscribe: false, connectTimeout: 10000})
+        let active = true
+        let end
+        const stopped = new Promise(resolve => { end = resolve })
+        const connected = new Promise(resolve => client.once('connect', resolve))
+        const close = () => {
+            if (!active) { return }
+            active = false
+            if (this.stopRecoveryReader === close) { this.stopRecoveryReader = null }
+            end()
+            client.end(true)
+        }
+        this.stopRecoveryReader = close
+        const fail = reason => {
+            if (active) {
+                close()
+                reportError(reason)
+            }
+        }
+        client.on('error', error => fail(error.code === 132 || error.code === 1 ?
+            'broker refused MQTT 5 recovery connection' : 'recovery reader connection error'))
+        client.on('close', () => fail('recovery reader disconnected'))
+        client.on('message', (topic, payload, packet) => {
+            if (active) { receive(topic, payload.toString(), packet) }
+        })
+        return {close, subscribe: async (topic, subscriptionIdentifier) => {
+            await Promise.race([connected, stopped])
+            if (!active) { return false }
+            const requested = {qos: 1, rap: false, rh: 0}
+            if (subscriptionIdentifier !== undefined) { requested.properties = {subscriptionIdentifier} }
+            const grant = new Promise((resolve, reject) => {
+                client.subscribe(topic, requested, (error, granted) => {
+                    if (error || granted?.[0]?.qos !== 1) { reject(new Error('recovery subscription requires a QoS 1 grant')) }
+                    else { resolve(true) }
+                })
+            })
+            return (await Promise.race([grant, stopped])) === true && active
+        }}
     }
 
     /**
@@ -500,6 +549,7 @@ class MqttHandler {
             return this.closePromise
         }
         this.closing = true
+        this.stopRecoveryReader?.()
         clearTimeout(this.retryTimer)
         this.retryTimer = null
         this.retryTopics.clear()

@@ -157,11 +157,13 @@ The counts/timing above are the user-reported pre-follow-up baseline, not agent
 verification of this code. Do not hardcode returned 0000–021F / 0500–06DF ranges
 as universal extents. Keep the existing environment; no new flags/variables.
 
-- [ ] On the actual MQTT broker/ACLs, verify inventory recovery before any new
-  journal/readable publication, including a delayed subscription and MQTT outage.
-  Mosquitto 2.0.21 was software-tested locally; other brokers/plugins need the
-  documented retained-before-probe delivery ordering verified. A missing/denied
-  barrier or malformed journal must pause visibly instead of overwriting it.
+- [ ] Restart the bridge against the existing inventory. On ioBroker server mode,
+  enable **Publish states on subscribe** and keep the inventory out of ignored and binary
+  topic rules. Expect `Native discovery: inventory-recovery-complete: retained inventory restored`
+  or `explicit empty inventory` on a fresh instance. Then check the inventory,
+  technical points and `Lesbar` paths. Retry after an MQTT reconnect. A repeating
+  `inventory-recovery-waiting` message means the bridge has kept the journal paused.
+  See [broker behavior and settings](REVIEW-FOLLOWUPS.md#f2--f4-retained-recovery-and-connected-retries).
 - [ ] Verify current scalar/JSON/readable states and general alarm recover after a
   transient broker write failure/reconnect. No stale callback, deleted path or old
   generation may reappear. Journal/rename cleanup must survive interruption.
