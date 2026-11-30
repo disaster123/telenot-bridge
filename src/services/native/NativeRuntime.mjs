@@ -2,8 +2,9 @@ import Discovery from './Discovery.mjs'
 import NameTrafficGate from './NameTrafficGate.mjs'
 import AddressStateStore from './AddressStateStore.mjs'
 import NativePublisher from './NativePublisher.mjs'
+import AlarmEvents from './AlarmEvents.mjs'
 import TransmitCoordinator from './TransmitCoordinator.mjs'
-import { parseFrame, addressHex, isSemanticPacket } from './Protocol.mjs'
+import { parseFrame, addressHex, isSemanticPacket, securityAreaAlarm } from './Protocol.mjs'
 
 export default class NativeRuntime {
     constructor(service, config) {
@@ -53,6 +54,8 @@ export default class NativeRuntime {
         this.publisher = new NativePublisher(service.mqttHandler, config.Connection.mqttConfig.publishTopic, {
             diagnose, report: message => service.logger.info(`Native discovery: ${message}`),
         })
+        this.alarmEvents = new AlarmEvents(service.mqttHandler, config.Connection.mqttConfig.publishTopic,
+            error => service.logger.warn(`Native alarm event publication failed: ${error.message}`))
         this.nameGate = new NameTrafficGate(this.store, {report: event => {
             const level = event.event === 'waiting' ? 'warn' : event.event === 'refreshed' ? 'debug' : 'info'
             const input = event.inputs
@@ -78,11 +81,17 @@ export default class NativeRuntime {
     }
 
     receive() {
-        return this.store.receipt()
+        const mqtt = this.service.mqttHandler
+        return {...this.store.receipt(), mqttConnected: mqtt.isConnected(), mqttEpoch: mqtt.connectionEpoch}
     }
 
     observe(frame, receipt = null) {
         const packet = parseFrame(frame)
+        const alarm = securityAreaAlarm(packet)
+        if (alarm) {
+            this.alarmEvents.observe(alarm, receipt)
+            this.schedule()
+        }
         if (packet.kind === 'data' && packet.records.some(r => r.kind === 'message' && r.restart && r.device === 0)) {
             this.invalidate('panel-restart')
         }
@@ -124,6 +133,7 @@ export default class NativeRuntime {
                     this.warnFreshness('coverage-unavailable', this.lastFresh.size, this.discovery.points.size)
                 }
                 this.publishAlarm()
+                this.alarmEvents.flush()
                 this.logProgress()
                 this.logTraffic()
             }
@@ -270,7 +280,7 @@ export default class NativeRuntime {
         this.discovery.notBefore = Date.now() + 4000
         this.store.reset()
         this.nameGate.reset()
-        this.publisher.invalidate(this.store.generation)
+        this.publisher.invalidate(this.store.generation, this.alarmEvents.prefix)
         // Supersede queued old-generation alarm publications immediately.
         this.service.mqttHandler.forgetPublications?.(this.config.Connection.mqttConfig.stateTopic, true)
         this.publishAlarm()

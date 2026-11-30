@@ -86,9 +86,10 @@ class MqttPublisher {
         })
     }
 
-    cancelPending(error, prefix = '', exact = false) {
+    cancelPending(error, prefix = '', exact = false, preservedPrefix) {
         for (const complete of this.pending) {
-            if (exact ? complete.topic !== prefix : !complete.topic.startsWith(prefix)) {
+            if ((exact ? complete.topic !== prefix : !complete.topic.startsWith(prefix)) ||
+                (preservedPrefix && complete.topic.startsWith(preservedPrefix))) {
                 continue
             }
             complete(error)

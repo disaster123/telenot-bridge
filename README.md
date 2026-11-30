@@ -74,6 +74,8 @@ The configured `PUBLISHTOPIC` (default `telenot/alarm`) owns native topics:
 - `native/points/XXXX/state`: JSON metadata, ON/OFF/null state, validity/generation.
 - `native/inputs`, `outputs`, `reporting_areas`, `reporting_area_bypasses`,
   `security_areas`, `system_status`: stable address-based scalar fields.
+- `native/events/security_areas/XXXX`: last confirmed alarm set/clear event for
+  each panel security area, with a combined JSON payload.
 - `native/Lesbar`: German `Meldegruppen`, `Meldebereiche`, `Sicherungsbereiche`,
   `Ausgänge`, final `Unbenannt`; direct ON/OFF/UNKNOWN leaves with name then address.
 - `native/inventory`, `discovery`, `status`: metadata/journal, acquisition/coverage,
@@ -83,6 +85,10 @@ See [native MQTT/protocol limits](NATIVE-DISCOVERY.md) and
 [readable tree contract](READABLE-MQTT.md). These native contracts and the AP13
 retained journal are unchanged by AP12. Names never determine classification,
 addressing or control. Unknown/stale state is never inferred from occupancy.
+
+The [alarm event contract](NATIVE-DISCOVERY.md#security-area-alarm-events) also
+describes the [ioBroker OpenHAB compatibility script](examples/iobroker-openhab-compatibility.js)
+and explains how to map native data to existing legacy states.
 
 `COMMANDTOPIC` still accepts `DISARM`, `ARM_HOME`, `ARM_AWAY`, `ARM_NIGHT`, `RESET`
 for the existing area-1 controls. `ARM_NIGHT` sends the existing internal-arm command

@@ -914,3 +914,128 @@ it('F4 a failed tombstone cannot delete a path after collection proof is withdra
         p.close(); store.close(); await handler.close()
     }
 })
+
+it('publishes verified alarm history and only emits a live clear on its original connection', async () => {
+    const {readFileSync} = await import('node:fs')
+    const {default: Telenot} = await import('../src/services/telenot/TelenotService.mjs')
+    const {encodeFrame, ACK} = await import('../src/services/native/Protocol.mjs')
+    const fixtures = JSON.parse(readFileSync(new URL('./fixtures/gms.json', import.meta.url)))
+    const set = Buffer.from(fixtures.ALARM, 'hex')
+    const edited = changes => {
+        const bytes = [...set.subarray(4, -2)]
+        for (const [index, value] of Object.entries(changes)) bytes[index - 4] = value
+        return encodeFrame(bytes)
+    }
+    const clear = edited({12: 0xa2, 21: 0x33})
+    const base = config.Connection.mqttConfig.publishTopic + '/native/events/security_areas/0001/'
+    const calls = suffix => client.publish.mock.calls.filter(([topic]) => topic === base + suffix)
+    const lastEvent = () => JSON.parse(calls('alarm_event').at(-1)[1])
+    await start()
+    expect(client.options.queueQoSZero).toBe(false)
+    const panel = new Telenot(logger, handler)
+    handler.setTelenotInstance(panel)
+    panel.socketManager.createConnection = jest.fn()
+    panel.socketManager.getConnectionStatus = () => true
+    panel.socketManager.sendData = jest.fn().mockResolvedValue()
+    panel.socketManager.closeConnection = jest.fn().mockResolvedValue()
+    const receive = async frame => {
+        await panel.socketHandler.handleData(frame)
+        await jest.advanceTimersByTimeAsync(1)
+        expect(panel.socketManager.sendData).toHaveBeenLastCalledWith(ACK)
+    }
+    try {
+        await panel.init()
+        // A cyclic alarm bit, arming, a different event code, a wrong record
+        // layout and an invalid panel calendar date cannot publish an alarm.
+        for (const frame of [
+            encodeFrame([0x73, 2, 5, 0x24, 0, 5, 0x30, 2, 0xf7]),
+            Buffer.from(fixtures.EXTERN_SCHARF, 'hex'),
+            edited({12: 0x23}),
+            edited({23: 0x53}),
+            edited({17: 2, 18: 29}),
+        ]) await receive(frame)
+        expect(client.publish.mock.calls.some(([topic]) => topic.startsWith(base))).toBe(false)
+
+        await receive(set)
+        expect(lastEvent()).toEqual({
+            area: '0001', contact_address: '0001', alarm_contact: 'MA-MG02',
+            alarm_set_clear: 'ON', alarm_datetime: '2005-03-08T10:16:50',
+            event_id: expect.stringMatching(/^[a-f0-9]{64}$/),
+        })
+        expect(calls('alarm_contact').at(-1).slice(1, 3)).toEqual(['MA-MG02', {qos: 1, retain: true}])
+        expect(calls('alarm_set_clear').at(-1)[1]).toBe('ON')
+        expect(calls('alarm_datetime').at(-1)[1]).toBe('2005-03-08T10:16:50')
+        expect(calls('alarm_clear_live')).toHaveLength(0)
+        await receive(set)
+        expect(calls('alarm_event')).toHaveLength(1)
+
+        await receive(clear)
+        const firstClear = lastEvent()
+        expect(firstClear).toMatchObject({alarm_set_clear: 'OFF', alarm_datetime: '2005-03-08T10:16:51'})
+        expect(calls('alarm_clear_live')).toHaveLength(1)
+        const [, clearJson, clearOptions] = calls('alarm_clear_live')[0]
+        expect(JSON.parse(clearJson)).toEqual({...firstClear, received_at_ms: expect.any(Number)})
+        expect(clearOptions).toEqual({qos: 0, retain: false})
+
+        // A replay of the set after the clear must keep the newer history.
+        await receive(set)
+        expect(calls('alarm_event')).toHaveLength(2)
+        expect(lastEvent()).toEqual(firstClear)
+        await receive(Buffer.from(fixtures.NEUSTART, 'hex'))
+        await receive(clear)
+        expect(calls('alarm_event')).toHaveLength(2)
+        expect(calls('alarm_clear_live')).toHaveLength(1)
+
+        client.connected = false
+        client.emit('offline')
+        client.connected = true
+        client.emit('connect')
+        await jest.advanceTimersByTimeAsync(1)
+        expect(lastEvent()).toEqual(firstClear)
+        expect(calls('alarm_event')).toHaveLength(3)
+        expect(calls('alarm_clear_live')).toHaveLength(1)
+
+        client.connected = false
+        client.emit('offline')
+        await receive(edited({12: 0xa2, 21: 0x34}))
+        expect(calls('alarm_event')).toHaveLength(3)
+        client.connected = true
+        client.emit('connect')
+        await jest.advanceTimersByTimeAsync(1)
+        expect(lastEvent()).toMatchObject({alarm_set_clear: 'OFF', alarm_datetime: '2005-03-08T10:16:52'})
+        expect(calls('alarm_clear_live')).toHaveLength(1)
+
+        // Replaying the earlier clear must not overwrite history or reset again.
+        await receive(clear)
+        expect(lastEvent().alarm_datetime).toBe('2005-03-08T10:16:52')
+        expect(calls('alarm_clear_live')).toHaveLength(1)
+
+        // Hold the first frame's ACK so the next frame is received before it
+        // can be observed. Connection changes in that gap must not enable a clear.
+        const queuedClear = async (second, beforeReceipt, beforeObserve) => {
+            let finishAck
+            panel.socketManager.sendData.mockImplementationOnce(() => new Promise(resolve => {finishAck = resolve}))
+            beforeReceipt()
+            const processing = panel.socketHandler.handleData(Buffer.concat([set, edited({12: 0xa2, 21: second})]))
+            await beforeObserve()
+            finishAck()
+            await processing
+            await jest.advanceTimersByTimeAsync(1)
+            expect(lastEvent().alarm_datetime).toBe(`2005-03-08T10:16:${second}`)
+            expect(calls('alarm_clear_live')).toHaveLength(1)
+        }
+        const disconnect = () => { client.connected = false; client.emit('offline') }
+        const reconnect = () => { client.connected = true; client.emit('connect') }
+        await queuedClear(53, disconnect, reconnect)
+        await queuedClear(54, () => {}, () => { disconnect(); reconnect() })
+        await queuedClear(55, () => {}, () => jest.advanceTimersByTimeAsync(10001))
+
+        await receive(edited({8: 2, 9: 0x0a, 10: 0xbc}))
+        const secondArea = base.replace('/0001/', '/0002/') + 'alarm_event'
+        const [, payload] = client.publish.mock.calls.find(([topic]) => topic === secondArea)
+        expect(JSON.parse(payload)).toMatchObject({area: '0002', contact_address: '0ABC', alarm_set_clear: 'ON'})
+    } finally {
+        await panel.close()
+        await handler.close()
+    }
+})

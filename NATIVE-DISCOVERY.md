@@ -171,6 +171,104 @@ deletion of unobserved addresses. JSON mode preserves zero-byte tombstones.
 Invalidation removes owned in-flight QoS1 packets from MQTT.js replay; messages
 already transmitted cannot be retracted and current invalidation supersedes them.
 
+## Security area alarm events
+
+Under `<PUBLISHTOPIC>/native/events/security_areas/XXXX/`, `XXXX` is the
+four-digit uppercase hex security area number from the telegram
+(e.g. `0001`). These are the MQTT topic suffixes and payloads.
+
+| Topic suffix | Payload | MQTT delivery |
+| --- | --- | --- |
+| `alarm_contact` | Panel contact text, e.g. `MA-MG02` | Retained, QoS 1 |
+| `alarm_set_clear` | `ON` for set (0x22), `OFF` for clear/withdrawal (0xA2) | Retained, QoS 1 |
+| `alarm_datetime` | Panel-local `YYYY-MM-DDTHH:mm:ss` | Retained, QoS 1 |
+| `alarm_event` | Combined JSON with all three fields plus `area`, `contact_address` and `event_id` | Retained, QoS 1 |
+| `alarm_clear_live` | Combined clear JSON plus `received_at_ms`, the bridge's actual Unix receipt time in milliseconds | Nonretained, QoS 0, best effort |
+
+Use `alarm_event` when the fields must come from the same telegram. The three
+scalar topics are independently published and can arrive at different times.
+For the public set capture the combined payload has this shape (digest abbreviated).
+
+```json
+{
+  "area": "0001",
+  "contact_address": "0001",
+  "alarm_contact": "MA-MG02",
+  "alarm_set_clear": "ON",
+  "alarm_datetime": "2005-03-08T10:16:50",
+  "event_id": "…"
+}
+```
+
+The SmartHome/J binding's [classifier and SBStateMessage parser](https://github.com/smarthomej/addons/tree/f6c95e4f0aba768f9422cff1325a31b31b72c6dc/bundles/org.smarthomej.binding.telenot/src/main/java/org/smarthomej/binding/telenot/internal/protocol)
+and [bridge and SB handlers](https://github.com/smarthomej/addons/tree/f6c95e4f0aba768f9422cff1325a31b31b72c6dc/bundles/org.smarthomej.binding.telenot/src/main/java/org/smarthomej/binding/telenot/internal/handler)
+select a checked FT1.2 `68 2C 2C 68 73 02` frame starting with
+`05 02 <area> <contact high> <contact low> 01 <22|A2>`. The
+[pinned GMS reference capture](https://github.com/carhensi/telenot-esp-bridge/blob/694742d1bbbedefaa666b26161ed5a92ae17d955/crates/telenot-protocol/tests/reference_telegrams.rs)
+confirms the ordered follow-on records `07 50` (binary panel date/time),
+`10 54` (16-byte text) and `06 56` (six-byte identification). The bridge
+requires this full layout and a valid calendar date. Arming, disarming,
+restart, other spontaneous messages and cyclic bits cannot produce these events.
+
+The timestamp follows the binding's 2000s calendar interpretation with a
+zero-padded year. The seven date bytes are read as binary year, unused byte,
+month, day, hour, minute, second. The second byte is skipped as in
+`SBStateMessage`. The telegram supplies no verified timezone or UTC offset.
+The panel clock may be set incorrectly. Contact text uses the bridge's existing
+GMS text decoding and padding trim. The framed text ends before the next record
+length byte, which the original OpenHAB substring included. An all-space contact
+remains 16 spaces so a zero-byte MQTT payload cannot delete its retained value.
+
+The retained topics are the last confirmed event observed per area. They can
+remain present through panel restart, bridge restart and broker reconnect. A
+running bridge can republish the latest snapshot after a broker reconnect,
+including an event received during the MQTT outage. A process restart relies on
+broker persistence. There is no event-history log or backfill. The stable
+`event_id` is a lowercase SHA-256 digest of the decoded area, contact address,
+contact text, transition and panel timestamp. The bridge keeps the 256 most
+recently accepted event IDs per area in memory and suppresses repeats in that
+window, including across panel transport reconnects. There is no verified panel
+event sequence number.
+Identical events within the same panel second are indistinguishable when all
+decoded fields match. A panel retransmission after a bridge process restart can
+look like a new arrival.
+
+The bridge publishes `alarm_clear_live` only for a clear received with an active
+MQTT connection and dispatched on the same connection within ten seconds. It
+does not queue or replay that topic after a disconnect. Use the combined retained
+snapshot for history after an outage. Brokers or adapters can store nonretained
+values locally, so consumers should also guard live actions against duplicates and
+old receipts. A missed live clear is intentionally not replayed as a reset.
+
+### ioBroker OpenHAB compatibility
+
+Customize the [example script](examples/iobroker-openhab-compatibility.js)
+before pasting it into the ioBroker JavaScript adapter. Set `source` to the
+MQTT adapter instance and bridge topic prefix, and `target` to the legacy
+prefix. Set `area` to the four-digit security area for events and
+`legacySecurityArea` to the corresponding legacy destination prefix. In
+`reportingAreas`, enter each legacy stem followed by the native contact and
+bypass addresses. In `reportingGroups` and `securityArea`, enter each
+legacy stem and its native address. Use the four-digit uppercase address
+from the bridge's `native/points/XXXX/state` topic. The destination objects
+must already exist in ioBroker.
+
+The script refreshes cyclic destinations on source changes and every five
+minutes. A fresh value requires acknowledged, good-quality sources, global
+`status=online`, `native.status.live=true`, and a valid ON/OFF point in the
+current generation. If a source or gate fails these checks, the script sets
+ioBroker quality to `0x02` for existing cyclic states, preserving their
+values and acknowledgment flags. Fresh valid data writes an acknowledged
+value with quality `0`.
+
+For the configured area, the script initializes and updates
+`AlarmContact.status` and `AlarmSetClear.status` from the combined history.
+It writes `Resetalarm.status` to `OFF` only on a live clear received after
+script start and at most ten seconds old. Keep the bridge and ioBroker host
+clocks synchronized for that check. The cyclic refresh never updates the
+event destinations. Consumers that need the original panel time should read
+it from the combined event.
+
 ## Verification and remaining uncertainty
 
 Protocol reference: https://github.com/carhensi/telenot-esp-bridge at commit
