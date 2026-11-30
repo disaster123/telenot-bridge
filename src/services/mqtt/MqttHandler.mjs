@@ -67,6 +67,7 @@ class MqttHandler {
                 connectTimeout: 30000,
                 keepalive: 60,
                 resubscribe: false,
+                queueQoSZero: false,
                 will: { topic: `${publishTopic}/status`, payload: 'offline', qos: 1, retain: true },
             })
             this.mqttPublisher = new MqttPublisher(this.mqttClient, this.logger)
@@ -473,15 +474,15 @@ class MqttHandler {
         this.retryTimer.unref?.()
     }
 
-    forgetPublications(prefix, exact = false) {
+    forgetPublications(prefix, exact = false, preservedPrefix) {
         for (const topic of (exact ? [prefix] : this.latestPublications.keys())) {
-            if (exact || topic.startsWith(prefix)) {
+            if ((exact || topic.startsWith(prefix)) && !(preservedPrefix && topic.startsWith(preservedPrefix))) {
                 this.latestPublications.delete(topic)
                 this.retryTopics.delete(topic)
             }
         }
         this.scheduleRetries()
-        this.mqttPublisher?.cancelPending(mqttSupersededError, prefix, exact)
+        this.mqttPublisher?.cancelPending(mqttSupersededError, prefix, exact, preservedPrefix)
     }
 
     onBeforeReplay(callback) {

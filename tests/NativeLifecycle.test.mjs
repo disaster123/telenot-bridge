@@ -72,7 +72,8 @@ describe('automatic native lifecycle', () => {
         expect(p.native.store.generation).toBe(before + 1)
         expect(p.native.store.get(0, 1).valid).toBe(false)
         expect(p.native.discovery.points.size).toBe(0)
-        expect(mqtt.forgetPublications).toHaveBeenCalledWith(`${config.Connection.mqttConfig.publishTopic}/native/`)
+        const nativeBase = `${config.Connection.mqttConfig.publishTopic}/native/`
+        expect(mqtt.forgetPublications).toHaveBeenCalledWith(nativeBase, false, nativeBase + 'events/')
         await p.socketHandler.handleData(poll)
         expect(send).toHaveBeenLastCalledWith(ACK)
         await jest.advanceTimersByTimeAsync(4000)

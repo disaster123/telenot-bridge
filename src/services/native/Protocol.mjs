@@ -82,6 +82,31 @@ export function parseFrame(frame) {
     return { control, address: frame[5], kind, poll: kind === 'poll' && records.length === 0, records }
 }
 
+export function securityAreaAlarm({control, address, records}) {
+    // SmartHome/J ALARM dispatch plus the record layout of the reference capture.
+    if (control !== 0x73 || address !== 2 || records.length !== 4) { return null }
+    const [message, time, contact, ident] = records
+    if (message.kind !== 'message' || message.raw.length !== 5 || message.ext !== 1 ||
+        ![0x22, 0xa2].includes(message.code) || time.kind !== 'time' ||
+        contact.kind !== 'text' || contact.raw.length !== 16 || ident.kind !== 'ident' ||
+        ident.raw.length !== 6) { return null }
+
+    const [year, , month, day, hour, minute, second] = time.raw
+    // SBStateMessage assumes the 2000s, ignores the second date byte and reads
+    // the components as binary. UTC here is only for calendar validation.
+    const date = new Date(Date.UTC(2000 + year, month - 1, day, hour, minute, second))
+    if (year > 99 || date.getUTCFullYear() !== 2000 + year || date.getUTCMonth() !== month - 1 ||
+        date.getUTCDate() !== day || hour > 23 || minute > 59 || second > 59) { return null }
+    return {
+        area: addressHex(message.device),
+        contact_address: addressHex(message.address),
+        // An all-space contact stays nonempty so MQTT does not delete it.
+        alarm_contact: contact.text || ' '.repeat(contact.raw.length),
+        alarm_set_clear: message.code === 0x22 ? 'ON' : 'OFF',
+        alarm_datetime: date.toISOString().slice(0, 19),
+    }
+}
+
 export function eachBit(block, visit) {
     for (let i = 0; i < block.bits.length * 8; i++) {
         visit(block.address + i, (block.bits[i >> 3] >> (i & 7)) & 1)

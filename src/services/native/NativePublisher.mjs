@@ -833,14 +833,15 @@ export default class NativePublisher {
         this.cleanupAttempt = 0
     }
 
-    invalidate(generation) {
+    invalidate(generation, preservedPrefix) {
         this.revision++
         this.cancelCleanupRetry()
         this.authoritative = false
         this.technicalJournaled = false
         this.validAddresses.clear()
         this.readableSource = null
-        this.mqtt.forgetPublications?.(`${this.base}/`)
+        // Confirmed alarm history has a different lifetime from cyclic state.
+        this.mqtt.forgetPublications?.(`${this.base}/`, false, preservedPrefix)
         this.last.clear()
         for (const profile of this.readablePoints.values()) {
             this.invalidateReadable(profile)
